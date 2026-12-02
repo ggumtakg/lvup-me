@@ -12,6 +12,8 @@ import com.lvupme.app.AppContainer
 import com.lvupme.app.data.local.CurriculumUnitEntity
 import com.lvupme.app.data.local.ExamSessionEntity
 import com.lvupme.app.data.local.ExamType
+import com.lvupme.app.data.local.ExamWrongItemDto
+import com.lvupme.app.data.local.LearningCardEntity
 import com.lvupme.app.data.local.QuestionType
 import com.lvupme.app.data.local.UnitStatus
 import com.lvupme.app.data.remote.ChatMessageDto
@@ -20,6 +22,7 @@ import com.lvupme.app.data.remote.LevelTestQuestionDto
 import com.lvupme.app.domain.AnswerGrader
 import com.lvupme.app.domain.ScheduledQuestion
 import com.lvupme.app.ui.onboarding.OnboardingProposal
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -352,6 +355,34 @@ class StudyViewModel(
     var shuffledChoices by mutableStateOf<List<String>>(emptyList())
         private set
 
+    // Pre-study / on-demand unit theory sheet state
+    var showTheorySheet by mutableStateOf(false)
+        private set
+    var theoryUnit by mutableStateOf<CurriculumUnitEntity?>(null)
+        private set
+    var theoryCards by mutableStateOf<List<LearningCardEntity>?>(null)
+        private set
+    var theoryError by mutableStateOf<String?>(null)
+        private set
+    private val theoryViewedUnitIds = mutableSetOf<Long>()
+    var theoryViewedVersion by mutableIntStateOf(0)
+        private set
+    private var theoryRequestedUnitId: Long? = null
+    private var theoryToken = 0L
+    private var theoryJob: Job? = null
+
+    val shouldSuggestPreStudyTheory: Boolean
+        get() {
+            val u = activeUnit ?: return false
+            // Read theoryViewedVersion so Compose recomposes after viewing theory
+            val viewedSnapshot = theoryViewedVersion >= 0 && u.id in theoryViewedUnitIds
+            return !isPastUnitReviewMode &&
+                !allUnitsCompleted &&
+                !showUnitCompleteGate &&
+                unitPracticedCount == 0 &&
+                !viewedSnapshot
+        }
+
     private var pendingCommit: PendingStudyCommit? = null
     private var activeCommitDeferred: Deferred<Pair<Boolean, com.lvupme.app.data.repository.UnitReadiness>>? = null
     private var recheckJob: Job? = null
@@ -485,6 +516,53 @@ class StudyViewModel(
 
     fun toggleLessonCard() {
         showLessonCard = !showLessonCard
+    }
+
+    fun openUnitTheory(targetUnitId: Long? = activeUnit?.id) {
+        theoryJob?.cancel()
+        val myToken = ++theoryToken
+        val requestedId = targetUnitId ?: activeUnit?.id
+        theoryRequestedUnitId = requestedId
+        showTheorySheet = true
+        theoryUnit = null
+        theoryCards = null
+        theoryError = null
+        theoryJob = viewModelScope.launch {
+            try {
+                val (unit, cards) = repo.getUnitTheory(subjectId, requestedId)
+                if (myToken != theoryToken) return@launch
+                theoryUnit = unit
+                theoryCards = cards
+                if (unit != null) {
+                    theoryViewedUnitIds.add(unit.id)
+                    theoryViewedVersion++
+                    if (cards.isNotEmpty()) {
+                        if (currentScheduled == null && !isLoading && !showUnitCompleteGate && !showPastReviewCompleteGate) {
+                            loadNextQuestion(prefetchIfMissing = false, autoSpeak = false)
+                        } else if (unit.id == activeUnit?.id && unitTotalCards == 0) {
+                            val readiness = repo.getUnitReadiness(subjectId, targetUnitId = focusUnitId)
+                            applyReadiness(readiness)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (myToken != theoryToken) return@launch
+                theoryError = e.message ?: "단원 이론을 불러오지 못했습니다."
+            }
+        }
+    }
+
+    fun retryUnitTheory() {
+        openUnitTheory(theoryRequestedUnitId)
+    }
+
+    fun dismissUnitTheory() {
+        theoryToken++
+        theoryJob?.cancel()
+        theoryJob = null
+        showTheorySheet = false
     }
 
     private fun applyReadiness(readiness: com.lvupme.app.data.repository.UnitReadiness) {
@@ -839,10 +917,17 @@ class ExamViewModel(
     var shortInput by mutableStateOf("")
     var correctCount by mutableIntStateOf(0)
         private set
-    val wrongPrompts = mutableStateListOf<String>()
+    val wrongItems = mutableStateListOf<ExamWrongItemDto>()
     var finishedResult by mutableStateOf<ExamSessionEntity?>(null)
         private set
+    var lastWrongItems by mutableStateOf<List<ExamWrongItemDto>>(emptyList())
+        private set
+    var lastExamTitle by mutableStateOf("")
+        private set
+    var lastExamUnitId by mutableStateOf<Long?>(null)
+        private set
 
+    private var activeChallengeUnitId: Long? = null
     private var unitInfoJob: Job? = null
 
     init {
@@ -853,6 +938,7 @@ class ExamViewModel(
         if (isLoading || activeExamType != null) return
         targetUnitId = unitId
         finishedResult = null
+        lastWrongItems = emptyList()
         errorMsg = null
         refreshUnitInfo()
     }
@@ -872,19 +958,22 @@ class ExamViewModel(
     }
 
     fun startCheckpointExam() {
-        if (isLoading) return
+        if (isLoading || activeExamType != null) return
         val unit = activeUnit ?: return
         if (unit.status == UnitStatus.LOCKED) {
             errorMsg = "잠긴 단원은 시험에 응시할 수 없습니다."
             return
         }
+        unitInfoJob?.cancel()
         isLoading = true
         errorMsg = null
         finishedResult = null
-        wrongPrompts.clear()
+        lastWrongItems = emptyList()
+        wrongItems.clear()
         correctCount = 0
         currentIndex = 0
         shortInput = ""
+        activeChallengeUnitId = null
         viewModelScope.launch {
             runCatching {
                 repo.ensureUnitPrefetched(subjectId, unit.id)
@@ -910,14 +999,17 @@ class ExamViewModel(
     }
 
     fun startMockExam() {
-        if (isLoading) return
+        if (isLoading || activeExamType != null) return
+        unitInfoJob?.cancel()
         isLoading = true
         errorMsg = null
         finishedResult = null
-        wrongPrompts.clear()
+        lastWrongItems = emptyList()
+        wrongItems.clear()
         correctCount = 0
         currentIndex = 0
         shortInput = ""
+        activeChallengeUnitId = null
         viewModelScope.launch {
             runCatching {
                 repo.generateMockExamQuestions(subjectId)
@@ -937,6 +1029,38 @@ class ExamViewModel(
         }
     }
 
+    fun startAdvancedChallenge(unitId: Long? = null, fullScope: Boolean = false) {
+        if (isLoading || activeExamType != null) return
+        unitInfoJob?.cancel()
+        val resolvedUnitId = if (fullScope) null else (unitId ?: activeUnit?.id ?: targetUnitId)
+        isLoading = true
+        errorMsg = null
+        finishedResult = null
+        lastWrongItems = emptyList()
+        wrongItems.clear()
+        correctCount = 0
+        currentIndex = 0
+        shortInput = ""
+        activeChallengeUnitId = resolvedUnitId
+        viewModelScope.launch {
+            runCatching {
+                repo.generateAdvancedChallengeQuestions(subjectId, resolvedUnitId, fullScope = fullScope)
+            }.onSuccess { (title, qs) ->
+                if (qs.isEmpty()) {
+                    errorMsg = "AI가 심화 응용문제를 생성하지 못했습니다. 다시 시도해 주세요."
+                } else {
+                    activeExamType = ExamType.ADVANCED_CHALLENGE
+                    activeExamTitle = title
+                    questions = qs
+                }
+                isLoading = false
+            }.onFailure { e ->
+                errorMsg = e.message ?: "AI 심화 응용문제 생성 실패"
+                isLoading = false
+            }
+        }
+    }
+
     fun submitExamAnswer(q: LevelTestQuestionDto, userAns: String) {
         if (isLoading || activeExamType == null || questions.isEmpty()) return
         val ok = if (q.type == QuestionType.SHORT_ANSWER) {
@@ -944,19 +1068,36 @@ class ExamViewModel(
         } else {
             AnswerGrader.normalize(userAns) == AnswerGrader.normalize(q.answerText)
         }
-        if (ok) correctCount++ else wrongPrompts.add("${q.prompt} (정답: ${q.answerText}, 내 답: $userAns)")
+        if (ok) {
+            correctCount++
+        } else {
+            wrongItems.add(
+                ExamWrongItemDto(
+                    questionNumber = currentIndex + 1,
+                    prompt = q.prompt,
+                    userAnswer = userAns.trim(),
+                    correctAnswer = q.answerText,
+                    explanation = q.explanation
+                )
+            )
+        }
         shortInput = ""
 
         if (currentIndex + 1 < questions.size) {
             currentIndex++
         } else {
             val type = activeExamType ?: ExamType.MOCK_EXAM
+            val titleSnapshot = activeExamTitle
             val examUnit = activeUnit
-            val unitId = if (type == ExamType.UNIT_CHECKPOINT) examUnit?.id else null
+            val unitId = when (type) {
+                ExamType.UNIT_CHECKPOINT -> examUnit?.id
+                ExamType.ADVANCED_CHALLENGE -> activeChallengeUnitId
+                else -> null
+            }
             val wasRetake = type == ExamType.UNIT_CHECKPOINT && examUnit?.status == UnitStatus.COMPLETED
             val totalQs = questions.size
             val finalCorrect = correctCount
-            val wrongCopy = wrongPrompts.toList()
+            val wrongCopy = wrongItems.toList()
             isLoading = true
             // Complete & persist exam on appScope so rotation/back never drops results or unit unlock
             container.appScope.launch {
@@ -967,17 +1108,24 @@ class ExamViewModel(
                         examType = type,
                         totalQuestions = totalQs,
                         correctCount = finalCorrect,
-                        wrongPrompts = wrongCopy
+                        wrongItems = wrongCopy
                     )
-                    // If an active unit passed, advance to the newly unlocked active unit (targetUnitId = null).
-                    // If retaking a past completed unit, stay on that unit.
-                    val nextTargetId = if (wasRetake) unitId else null
+                    // If an active unit passed checkpoint, advance to the newly unlocked active unit (targetUnitId = null).
+                    // If retaking a past completed unit or running advanced challenge, preserve current targetUnitId.
+                    val nextTargetId = when {
+                        type == ExamType.UNIT_CHECKPOINT && !wasRetake && result.passed -> null
+                        wasRetake -> unitId
+                        else -> targetUnitId
+                    }
                     val readiness = repo.getUnitReadiness(subjectId, targetUnitId = nextTargetId)
                     Triple(result, readiness, nextTargetId)
                 }
                 viewModelScope.launch {
                     outcome.onSuccess { (result, readiness, nextTargetId) ->
                         finishedResult = result
+                        lastWrongItems = wrongCopy
+                        lastExamTitle = titleSnapshot
+                        lastExamUnitId = unitId
                         lastExamWasRetake = wasRetake
                         activeExamType = null
                         questions = emptyList()

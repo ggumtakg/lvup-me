@@ -160,7 +160,17 @@ object ExamType {
     const val LEVEL_TEST = "LEVEL_TEST"
     const val UNIT_CHECKPOINT = "UNIT_CHECKPOINT"
     const val MOCK_EXAM = "MOCK_EXAM"
+    const val ADVANCED_CHALLENGE = "ADVANCED_CHALLENGE"
 }
+
+@Serializable
+data class ExamWrongItemDto(
+    val questionNumber: Int,
+    val prompt: String,
+    val userAnswer: String,
+    val correctAnswer: String,
+    val explanation: String = ""
+)
 
 @Serializable
 @Entity(
@@ -185,5 +195,6 @@ data class ExamSessionEntity(
     val scorePercent: Int,
     val passed: Boolean,
     val aiFeedback: String = "",
+    val wrongItemsJson: String = "[]",
     val takenAt: Long = System.currentTimeMillis()
 )

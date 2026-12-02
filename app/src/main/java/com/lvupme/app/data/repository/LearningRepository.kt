@@ -7,6 +7,7 @@ import com.lvupme.app.data.local.AttemptLogEntity
 import com.lvupme.app.data.local.CurriculumUnitEntity
 import com.lvupme.app.data.local.ExamSessionEntity
 import com.lvupme.app.data.local.ExamType
+import com.lvupme.app.data.local.ExamWrongItemDto
 import com.lvupme.app.data.local.LearningCardEntity
 import com.lvupme.app.data.local.LvUpDatabase
 import com.lvupme.app.data.local.QuestionType
@@ -209,6 +210,37 @@ class LearningRepository(
     }
 
     suspend fun getUnitById(unitId: Long): CurriculumUnitEntity? = db.curriculumDao().getById(unitId)
+
+    /**
+     * Loads theory cards for a given unlocked unit (or the current active unit if unitId is null),
+     * auto-prefetching cards from Gemini if the unit has not been populated yet.
+     */
+    suspend fun getUnitTheory(
+        subjectId: Long,
+        unitId: Long? = null
+    ): Pair<CurriculumUnitEntity?, List<LearningCardEntity>> {
+        val units = db.curriculumDao().getUnits(subjectId)
+        if (units.isEmpty()) return null to emptyList()
+        val targetUnit = unitId?.let { id ->
+            units.firstOrNull { it.id == id && it.status != UnitStatus.LOCKED }
+        } ?: units.firstOrNull { it.status == UnitStatus.ACTIVE }
+            ?: units.lastOrNull()
+            ?: return null to emptyList()
+
+        var cards = db.cardDao().getByUnit(targetUnit.id)
+        if (cards.isEmpty() && targetUnit.status != UnitStatus.LOCKED) {
+            ensureUnitPrefetched(subjectId, targetUnit.id)
+            cards = db.cardDao().getByUnit(targetUnit.id)
+        }
+        // Core curriculum cards first, followed by AI weakness reinforcement cards
+        val ordered = cards.sortedWith(compareBy<LearningCardEntity> { it.isAiReinforced }.thenBy { it.id })
+        return targetUnit to ordered
+    }
+
+    fun parseExamWrongItems(rawJson: String): List<ExamWrongItemDto> {
+        if (rawJson.isBlank() || rawJson == "[]") return emptyList()
+        return runCatching { json.decodeFromString<List<ExamWrongItemDto>>(rawJson) }.getOrDefault(emptyList())
+    }
 
     fun observeWeakCards(): Flow<List<WeakCardItem>> {
         return db.reviewDao().observeWeakCardsJoined().map { rows ->
@@ -747,24 +779,74 @@ class LearningRepository(
         return mock.title to mock.questions
     }
 
+    suspend fun generateAdvancedChallengeQuestions(
+        subjectId: Long,
+        unitId: Long? = null,
+        fullScope: Boolean = false
+    ): Pair<String, List<LevelTestQuestionDto>> {
+        val subject = db.subjectDao().getById(subjectId)
+            ?: error("과목을 찾을 수 없습니다.")
+        val units = db.curriculumDao().getUnits(subjectId)
+        val targetUnit = if (fullScope) {
+            null
+        } else {
+            unitId?.let { id ->
+                units.firstOrNull { it.id == id && it.status != UnitStatus.LOCKED }
+            } ?: units.firstOrNull { it.status == UnitStatus.ACTIVE }
+                ?: units.lastOrNull()
+        }
+
+        var unitCards = if (targetUnit != null) db.cardDao().getByUnit(targetUnit.id) else emptyList()
+        if (targetUnit != null && unitCards.isEmpty() && targetUnit.status != UnitStatus.LOCKED) {
+            runCatching { ensureUnitPrefetched(subjectId, targetUnit.id) }
+            unitCards = db.cardDao().getByUnit(targetUnit.id)
+        }
+        val baseCards = unitCards.ifEmpty { db.cardDao().getBySubject(subjectId) }
+        val concepts = baseCards.map { "${it.title}: ${it.microSummary}" }
+            .ifEmpty { listOf("${subject.name} - ${subject.subTopic}") }
+
+        val advanced = geminiClient.generateAdvancedChallengeExam(
+            subject = subject.name,
+            subTopic = subject.subTopic,
+            userLevel = subject.userLevel,
+            unitTitle = targetUnit?.let { "${it.orderIndex}단원 ${it.title}" },
+            coveredConcepts = concepts,
+            questionCount = 8
+        )
+        val customTitle = advanced.title.trim().takeIf { it.isNotEmpty() && it != "AI 종합 모의시험" }
+        val title = targetUnit?.let { "${it.orderIndex}단원 AI 심화 응용문제" }
+            ?: customTitle
+            ?: "AI 심화 응용문제 풀이"
+        return title to advanced.questions
+    }
+
     suspend fun completeExam(
         subjectId: Long,
         unitId: Long?,
         examType: String,
         totalQuestions: Int,
         correctCount: Int,
-        wrongPrompts: List<String>
+        wrongItems: List<ExamWrongItemDto>
     ): ExamSessionEntity = withContext(NonCancellable) {
         val settings = settingsRepository.getSettings()
         val scorePercent = if (totalQuestions > 0) (correctCount * 100) / totalQuestions else 0
         val passed = scorePercent >= settings.checkpointPassPercent
+
+        val wrongPrompts = wrongItems.map { w ->
+            "Q${w.questionNumber}. ${w.prompt} (정답: ${w.correctAnswer}, 내 답: ${w.userAnswer})"
+        }
+        val examLabel = when (examType) {
+            ExamType.UNIT_CHECKPOINT -> "단원 체크포인트 시험"
+            ExamType.ADVANCED_CHALLENGE -> "AI 심화 응용문제 풀이"
+            else -> "AI 종합 모의시험"
+        }
 
         val subject = db.subjectDao().getById(subjectId)
         val aiFeedback = runCatching {
             if (subject != null) {
                 val fb = geminiClient.generateExamFeedback(
                     subject = subject.name,
-                    examTitle = if (examType == ExamType.UNIT_CHECKPOINT) "단원 체크포인트 시험" else "AI 종합 모의시험",
+                    examTitle = examLabel,
                     scorePercent = scorePercent,
                     wrongItemsSummary = wrongPrompts.ifEmpty { listOf("없음 (전 문항 정답)") }.joinToString("\n")
                 )
@@ -782,8 +864,10 @@ class LearningRepository(
             } else ""
         }.getOrElse {
             if (passed) "합격 기준(${settings.checkpointPassPercent}%)을 통과했습니다! 다음 단계로 진행하세요."
-            else "합격 기준(${settings.checkpointPassPercent}%)에 조금 못 미쳤습니다. 오답 개념을 복습한 뒤 재응시해 주세요."
+            else "합격 기준(${settings.checkpointPassPercent}%)에 조금 못 미쳤습니다. 틀린 문제를 확인하고 복습한 뒤 재응시해 주세요."
         }
+
+        val encodedWrongItems = runCatching { json.encodeToString(wrongItems) }.getOrDefault("[]")
 
         val session = ExamSessionEntity(
             subjectId = subjectId,
@@ -793,7 +877,8 @@ class LearningRepository(
             correctCount = correctCount,
             scorePercent = scorePercent,
             passed = passed,
-            aiFeedback = aiFeedback
+            aiFeedback = aiFeedback,
+            wrongItemsJson = encodedWrongItems
         )
 
         db.withTransaction {

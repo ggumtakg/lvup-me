@@ -21,8 +21,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -50,9 +52,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lvupme.app.AppContainer
 import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.ExamType
+import com.lvupme.app.data.local.ExamWrongItemDto
 import com.lvupme.app.data.local.QuestionType
 import com.lvupme.app.domain.AnswerGrader
 import com.lvupme.app.ui.components.CurriculumUnitsBottomSheet
+import com.lvupme.app.ui.components.ExamWrongAnswersBottomSheet
 import com.lvupme.app.ui.theme.ChoiceTileCard
 import com.lvupme.app.ui.theme.ChoiceVisualState
 import com.lvupme.app.ui.theme.ChunkyProgressBar
@@ -86,6 +90,7 @@ fun ExamScreen(
     val pastExams by container.learningRepository.observeExams(subjectId).collectAsState(initial = emptyList())
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
     var showUnitsSheet by remember { mutableStateOf(false) }
+    var wrongSheetData by remember { mutableStateOf<Pair<String, List<ExamWrongItemDto>>?>(null) }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -145,7 +150,15 @@ fun ExamScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(vm.activeExamTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            text = vm.activeExamTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
                         GamePillBadge(
                             text = "${vm.currentIndex + 1} / ${vm.questions.size}",
                             containerColor = g.skySoft,
@@ -221,6 +234,11 @@ fun ExamScreen(
                     }
 
                     vm.finishedResult?.let { res ->
+                        val resultWrongs = remember(res.id, res.wrongItemsJson, vm.lastWrongItems) {
+                            vm.lastWrongItems.ifEmpty {
+                                container.learningRepository.parseExamWrongItems(res.wrongItemsJson)
+                            }
+                        }
                         GamifiedCard(
                             modifier = Modifier.fillMaxWidth(),
                             containerColor = if (res.passed) g.emeraldSoft else g.coralSoft,
@@ -249,16 +267,60 @@ fun ExamScreen(
                                     Spacer(Modifier.height(8.dp))
                                     Text(res.aiFeedback, style = MaterialTheme.typography.bodyMedium)
                                 }
-                                Spacer(Modifier.height(14.dp))
+
+                                if (resultWrongs.isNotEmpty()) {
+                                    Spacer(Modifier.height(12.dp))
+                                    TactileButton(
+                                        onClick = {
+                                            val title = vm.lastExamTitle.ifBlank { "시험 결과" }
+                                            wrongSheetData = title to resultWrongs
+                                        },
+                                        style = TactileStyle.CORAL,
+                                        height = 46.dp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.ErrorOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "틀린 문제 확인하기 (${resultWrongs.size}문제)",
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+
+                                if (res.passed && res.examType != ExamType.ADVANCED_CHALLENGE) {
+                                    Spacer(Modifier.height(10.dp))
+                                    TactileButton(
+                                        onClick = {
+                                            val isMock = res.examType == ExamType.MOCK_EXAM
+                                            vm.startAdvancedChallenge(
+                                                unitId = if (isMock) null else (vm.lastExamUnitId ?: vm.activeUnit?.id),
+                                                fullScope = isMock
+                                            )
+                                        },
+                                        style = TactileStyle.GOLD,
+                                        height = 46.dp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.LocalFireDepartment, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("심화 응용문제 도전하기", fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+
+                                Spacer(Modifier.height(10.dp))
                                 TactileButton(
                                     onClick = {
-                                        val targetUnitForStudy = if (vm.lastExamWasRetake) vm.activeUnit?.id else null
+                                        val keepCompletedUnit = vm.lastExamWasRetake ||
+                                            (res.examType == ExamType.ADVANCED_CHALLENGE && vm.isRetakeCompletedUnit)
+                                        val targetUnitForStudy = if (keepCompletedUnit) vm.activeUnit?.id else null
                                         onGoStudy(subjectId, targetUnitForStudy)
                                     },
                                     style = if (res.passed) TactileStyle.EMERALD else TactileStyle.SKY,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     val label = when {
+                                        res.examType == ExamType.ADVANCED_CHALLENGE -> "학습으로 돌아가기 →"
                                         vm.lastExamWasRetake && res.passed -> "이 단원 다시 복습하기 →"
                                         vm.lastExamWasRetake -> "이 단원 취약 개념 복습하기 →"
                                         res.passed && vm.allUnitsCompleted -> "전체 커리큘럼 완료! 복습 계속하기 →"
@@ -387,10 +449,72 @@ fun ExamScreen(
                         }
                     }
 
+                    GamifiedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        borderColor = g.gold.copy(alpha = 0.7f),
+                        lipColor = g.goldLip.copy(alpha = 0.7f)
+                    ) {
+                        Column(Modifier.padding(18.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(g.goldSoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.LocalFireDepartment, contentDescription = null, tint = g.gold)
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text("AI 심화 응용문제 풀이", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                                    Text(
+                                        "실전 상황 판단 · 함정 비교 · 복합 응용 8문제",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = g.gold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = vm.activeUnit?.let {
+                                    "대상 범위: ${it.orderIndex}단원 · ${it.title} (단순 암기를 넘어 실전 응용력을 점검합니다)"
+                                } ?: "배운 개념을 바탕으로 실전 응용 심화 8문제를 출제합니다.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            TactileButton(
+                                onClick = { vm.startAdvancedChallenge(unitId = vm.activeUnit?.id) },
+                                enabled = vm.activeUnit != null || vm.targetUnitId == null,
+                                style = TactileStyle.GOLD,
+                                height = 46.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("심화 응용문제 도전하기", fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    }
+
                     if (pastExams.isNotEmpty()) {
                         Text("최근 시험 기록", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                         pastExams.take(10).forEach { exam ->
-                            GamifiedCard(modifier = Modifier.fillMaxWidth()) {
+                            val examWrongs = remember(exam.id, exam.wrongItemsJson) {
+                                container.learningRepository.parseExamWrongItems(exam.wrongItemsJson)
+                            }
+                            val label = when (exam.examType) {
+                                ExamType.LEVEL_TEST -> "수준 테스트"
+                                ExamType.UNIT_CHECKPOINT -> "단원 체크포인트"
+                                ExamType.ADVANCED_CHALLENGE -> "AI 심화 응용문제"
+                                else -> "AI 모의시험"
+                            }
+                            GamifiedCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = if (examWrongs.isNotEmpty()) {
+                                    { wrongSheetData = "$label (${exam.scorePercent}점)" to examWrongs }
+                                } else null
+                            ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -398,12 +522,7 @@ fun ExamScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column {
-                                        val label = when (exam.examType) {
-                                            ExamType.LEVEL_TEST -> "수준 테스트"
-                                            ExamType.UNIT_CHECKPOINT -> "단원 체크포인트"
-                                            else -> "AI 모의시험"
-                                        }
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(label, fontWeight = FontWeight.ExtraBold)
                                         Text(
                                             "${exam.correctCount}/${exam.totalQuestions} 문항 (${exam.scorePercent}%)",
@@ -411,11 +530,26 @@ fun ExamScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    GamePillBadge(
-                                        text = if (exam.passed) "통과" else "미달",
-                                        containerColor = if (exam.passed) g.emeraldSoft else g.coralSoft,
-                                        contentColor = if (exam.passed) g.emerald else g.coral
-                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (examWrongs.isNotEmpty()) {
+                                            GamePillBadge(
+                                                text = "오답 ${examWrongs.size}",
+                                                containerColor = g.coralSoft,
+                                                contentColor = g.coral,
+                                                onClick = {
+                                                    wrongSheetData = "$label (${exam.scorePercent}점)" to examWrongs
+                                                }
+                                            )
+                                        }
+                                        GamePillBadge(
+                                            text = if (exam.passed) "통과" else "미달",
+                                            containerColor = if (exam.passed) g.emeraldSoft else g.coralSoft,
+                                            contentColor = if (exam.passed) g.emerald else g.coral
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -423,6 +557,14 @@ fun ExamScreen(
                 }
             }
         }
+    }
+
+    wrongSheetData?.let { (sheetTitle, items) ->
+        ExamWrongAnswersBottomSheet(
+            title = sheetTitle,
+            wrongItems = items,
+            onDismiss = { wrongSheetData = null }
+        )
     }
 
     if (showUnitsSheet) {

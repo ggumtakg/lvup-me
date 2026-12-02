@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
@@ -55,6 +56,7 @@ fun CurriculumUnitsBottomSheet(
     onDismiss: () -> Unit,
     onStudyUnit: (unitId: Long, isPastCompleted: Boolean) -> Unit,
     onExamUnit: (unitId: Long) -> Unit,
+    onTheoryUnit: ((unitId: Long) -> Unit)? = null,
     onReturnToActiveProgress: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -198,6 +200,12 @@ fun CurriculumUnitsBottomSheet(
                                 onExam = {
                                     onExamUnit(item.unit.id)
                                     onDismiss()
+                                },
+                                onTheory = onTheoryUnit?.let { cb ->
+                                    {
+                                        onDismiss()
+                                        cb(item.unit.id)
+                                    }
                                 }
                             )
                         }
@@ -214,7 +222,8 @@ private fun UnitPickerCard(
     isCurrentlyFocused: Boolean,
     focusedBadgeLabel: String,
     onStudy: () -> Unit,
-    onExam: () -> Unit
+    onExam: () -> Unit,
+    onTheory: (() -> Unit)? = null
 ) {
     val g = MaterialTheme.game
     val unit = item.unit
@@ -338,14 +347,30 @@ private fun UnitPickerCard(
                             "학습 카드 준비 전 (시작 시 자동 생성)"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
-                    if (item.weakCards > 0) {
-                        GamePillBadge(
-                            text = "취약 ${item.weakCards}",
-                            containerColor = g.coralSoft,
-                            contentColor = g.coral
-                        )
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (item.weakCards > 0) {
+                            GamePillBadge(
+                                text = "취약 ${item.weakCards}",
+                                containerColor = g.coralSoft,
+                                contentColor = g.coral
+                            )
+                        }
+                        if (onTheory != null) {
+                            GamePillBadge(
+                                text = "이론",
+                                containerColor = g.violetSoft,
+                                contentColor = g.violet,
+                                icon = Icons.AutoMirrored.Filled.MenuBook,
+                                onClick = onTheory
+                            )
+                        }
                     }
                 }
 

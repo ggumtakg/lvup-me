@@ -30,6 +30,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import com.lvupme.app.AppContainer
 import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.ExamType
+import com.lvupme.app.data.local.ExamWrongItemDto
+import com.lvupme.app.ui.components.ExamWrongAnswersBottomSheet
 import com.lvupme.app.ui.theme.ChunkyProgressBar
 import com.lvupme.app.ui.theme.GamePillBadge
 import com.lvupme.app.ui.theme.GamifiedCard
@@ -58,6 +63,7 @@ fun StatsScreen(
     val weakCards by repo.observeWeakCards().collectAsState(initial = emptyList())
     val allExams by repo.observeAllExams().collectAsState(initial = emptyList())
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
+    var wrongSheetData by remember { mutableStateOf<Pair<String, List<ExamWrongItemDto>>?>(null) }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -246,7 +252,21 @@ fun StatsScreen(
                     Text("최근 시험 이력", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                 }
                 items(allExams.take(10), key = { "exam_${it.id}" }) { exam ->
-                    GamifiedCard(modifier = Modifier.fillMaxWidth()) {
+                    val examWrongs = remember(exam.id, exam.wrongItemsJson) {
+                        repo.parseExamWrongItems(exam.wrongItemsJson)
+                    }
+                    val typeLabel = when (exam.examType) {
+                        ExamType.LEVEL_TEST -> "수준 테스트"
+                        ExamType.UNIT_CHECKPOINT -> "단원 체크포인트"
+                        ExamType.ADVANCED_CHALLENGE -> "AI 심화 응용문제"
+                        else -> "AI 모의시험"
+                    }
+                    GamifiedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = if (examWrongs.isNotEmpty()) {
+                            { wrongSheetData = "$typeLabel (${exam.scorePercent}점)" to examWrongs }
+                        } else null
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -254,12 +274,7 @@ fun StatsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val typeLabel = when (exam.examType) {
-                                ExamType.LEVEL_TEST -> "수준 테스트"
-                                ExamType.UNIT_CHECKPOINT -> "단원 체크포인트"
-                                else -> "AI 모의시험"
-                            }
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(typeLabel, fontWeight = FontWeight.ExtraBold)
                                 Text(
                                     "${exam.correctCount}/${exam.totalQuestions} 문항",
@@ -267,15 +282,38 @@ fun StatsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            GamePillBadge(
-                                text = "${exam.scorePercent}점 (${if (exam.passed) "통과" else "미달"})",
-                                containerColor = if (exam.passed) g.emeraldSoft else g.coralSoft,
-                                contentColor = if (exam.passed) g.emerald else g.coral
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (examWrongs.isNotEmpty()) {
+                                    GamePillBadge(
+                                        text = "오답 ${examWrongs.size}",
+                                        containerColor = g.coralSoft,
+                                        contentColor = g.coral,
+                                        onClick = {
+                                            wrongSheetData = "$typeLabel (${exam.scorePercent}점)" to examWrongs
+                                        }
+                                    )
+                                }
+                                GamePillBadge(
+                                    text = "${exam.scorePercent}점 (${if (exam.passed) "통과" else "미달"})",
+                                    containerColor = if (exam.passed) g.emeraldSoft else g.coralSoft,
+                                    contentColor = if (exam.passed) g.emerald else g.coral
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    wrongSheetData?.let { (sheetTitle, items) ->
+        ExamWrongAnswersBottomSheet(
+            title = sheetTitle,
+            wrongItems = items,
+            onDismiss = { wrongSheetData = null }
+        )
     }
 }

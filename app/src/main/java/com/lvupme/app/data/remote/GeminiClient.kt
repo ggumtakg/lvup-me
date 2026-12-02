@@ -523,6 +523,50 @@ class GeminiClient(
         return raw.copy(questions = normalizeQuestions(raw.questions))
     }
 
+    suspend fun generateAdvancedChallengeExam(
+        subject: String,
+        subTopic: String,
+        userLevel: String,
+        unitTitle: String?,
+        coveredConcepts: List<String>,
+        questionCount: Int = 8
+    ): MockExamDto {
+        val conceptsText = coveredConcepts.take(40).joinToString(", ")
+        val mcCount = (questionCount * 7) / 10
+        val saCount = questionCount - mcCount
+        val scopeLabel = if (!unitTitle.isNullOrBlank()) "'$unitTitle' 단원 중심" else "학습한 전체 범위"
+        val system = """
+            당신은 '$subject - $subTopic' ($userLevel 수준)의 심화 응용 출제 전문가입니다.
+            단순 암기가 아니라 실전 시나리오 판단, 유사 개념 뉘앙스 구별, 함정/예외 상황 분석, 복수 개념의 결합 응용력을 검증하는 **심화 응용문제** 총 ${questionCount}문제를 출제하세요.
+            규칙:
+            - 객관식(MULTIPLE_CHOICE) ${mcCount}문제 + 3단어 이내 단답형 주관식(SHORT_ANSWER) ${saCount}문제.
+            - 객관식 choices는 정확히 4개이며 매력적인 오답 보기를 포함하고, answerText는 choices 중 하나와 완전히 일치.
+            - 주관식 answerText는 반드시 3단어 이내(최대 3단어)로 제한하고, acceptedAnswers에 허용 가능한 변형 표현을 포함.
+            - 모든 문항의 explanation에 왜 정답이고 왜 다른 보기가 오답인지 핵심 포인트를 1~2문장으로 명확히 한국어 작성.
+            JSON 스키마:
+            {
+              "title": "AI 심화 응용문제 풀이",
+              "questions": [
+                {
+                  "id": 1,
+                  "type": "MULTIPLE_CHOICE",
+                  "prompt": "실전 상황·응용 질문",
+                  "choices": ["A","B","C","D"],
+                  "answerText": "A",
+                  "acceptedAnswers": ["A"],
+                  "explanation": "핵심 해설"
+                }
+              ]
+            }
+        """.trimIndent()
+        val raw = requestJson<MockExamDto>(
+            systemPrompt = system,
+            userPrompt = "출제 범위: $scopeLabel\n기반 개념 목록: $conceptsText",
+            temperature = 0.6
+        )
+        return raw.copy(questions = normalizeQuestions(raw.questions))
+    }
+
     suspend fun generateExamFeedback(
         subject: String,
         examTitle: String,
@@ -531,6 +575,7 @@ class GeminiClient(
     ): ExamFeedbackDto {
         val system = """
             시험 결과를 분석해 간결한 한국어 피드백을 JSON으로 반환하세요.
+            nextActionTip은 반드시 이 앱에 실제로 존재하는 기능(단원 이론 공부, 단원 학습, 과거 단원 복습, 단원 체크포인트 시험, AI 종합 모의시험, AI 심화 응용문제 풀이) 중 가장 적합한 다음 행동을 1줄로 추천하세요.
             JSON 스키마:
             {
               "summary": "전반적 성취 요약 (2문장)",

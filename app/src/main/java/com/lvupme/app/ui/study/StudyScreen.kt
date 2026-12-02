@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -60,6 +62,7 @@ import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.QuestionType
 import com.lvupme.app.domain.AnswerGrader
 import com.lvupme.app.ui.components.CurriculumUnitsBottomSheet
+import com.lvupme.app.ui.components.UnitTheoryBottomSheet
 import com.lvupme.app.ui.theme.ChoiceTileCard
 import com.lvupme.app.ui.theme.ChoiceVisualState
 import com.lvupme.app.ui.theme.ChunkyProgressBar
@@ -71,7 +74,7 @@ import com.lvupme.app.ui.theme.game
 import com.lvupme.app.ui.viewmodel.StudyViewModel
 import com.lvupme.app.ui.viewmodel.lvUpViewModelFactory
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StudyScreen(
     container: AppContainer,
@@ -306,6 +309,48 @@ fun StudyScreen(
                                 color = if (isFull) g.gold else g.sky
                             )
                         }
+                    }
+                }
+            }
+
+            if (!vm.isLoading && vm.shouldSuggestPreStudyTheory) {
+                GamifiedCard(
+                    containerColor = g.violetSoft,
+                    borderColor = g.violet,
+                    lipColor = g.violetLip,
+                    onClick = if (!vm.isAiRechecking) ({ vm.openUnitTheory(vm.activeUnit?.id) }) else null
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.MenuBook,
+                                contentDescription = null,
+                                tint = g.violet,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "${vm.activeUnit?.orderIndex ?: ""}단원 핵심 이론 먼저 훑어볼까요?",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = g.violet
+                            )
+                        }
+                        Text(
+                            text = "이론 보기 →",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = g.violet
+                        )
                     }
                 }
             }
@@ -642,13 +687,32 @@ fun StudyScreen(
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Spacer(Modifier.height(12.dp))
-                            GamePillBadge(
-                                text = if (vm.showLessonCard) "개념 카드 닫기" else "개념 카드 미리 보기",
-                                containerColor = g.violetSoft,
-                                contentColor = g.violet,
-                                icon = Icons.AutoMirrored.Filled.MenuBook,
-                                onClick = { vm.toggleLessonCard() }
-                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GamePillBadge(
+                                    text = if (vm.showLessonCard) "개념 카드 닫기" else "개념 카드 미리 보기",
+                                    containerColor = g.violetSoft,
+                                    contentColor = g.violet,
+                                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                                    onClick = { vm.toggleLessonCard() }
+                                )
+                                val theoryTargetUnitId = if (vm.allUnitsCompleted && !vm.isPastUnitReviewMode) {
+                                    card.unitId
+                                } else {
+                                    vm.activeUnit?.id
+                                }
+                                if (theoryTargetUnitId != null) {
+                                    GamePillBadge(
+                                        text = "단원 이론",
+                                        containerColor = g.skySoft,
+                                        contentColor = g.sky,
+                                        icon = Icons.AutoMirrored.Filled.MenuBook,
+                                        onClick = if (!vm.isAiRechecking) ({ vm.openUnitTheory(theoryTargetUnitId) }) else null
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -869,9 +933,31 @@ fun StudyScreen(
             onExamUnit = { unitId ->
                 openExamSafely(unitId)
             },
+            onTheoryUnit = { unitId ->
+                vm.openUnitTheory(unitId)
+            },
             onReturnToActiveProgress = if (vm.isPastUnitReviewMode) {
                 { vm.switchToUnit(null) }
             } else null
+        )
+    }
+
+    if (vm.showTheorySheet) {
+        UnitTheoryBottomSheet(
+            unit = vm.theoryUnit,
+            cards = vm.theoryCards,
+            errorMsg = vm.theoryError,
+            ttsEnabled = subject?.ttsEnabled == true,
+            onSpeak = { text ->
+                container.ttsHelper.speak(
+                    text,
+                    subject?.ttsLocale ?: "en-US",
+                    settings.ttsSpeechRate
+                )
+            },
+            onRetry = { vm.retryUnitTheory() },
+            onDismiss = { vm.dismissUnitTheory() },
+            primaryButtonText = "이론 확인 완료! 퀴즈 계속하기"
         )
     }
 }

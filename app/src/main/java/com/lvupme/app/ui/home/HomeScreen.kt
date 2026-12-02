@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
@@ -49,8 +50,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,16 +67,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lvupme.app.AppContainer
 import com.lvupme.app.data.local.AppSettings
+import com.lvupme.app.data.local.CurriculumUnitEntity
+import com.lvupme.app.data.local.LearningCardEntity
 import com.lvupme.app.data.local.SubjectEntity
+import com.lvupme.app.data.local.UnitStatus
 import com.lvupme.app.data.repository.SubjectDashboardItem
 import com.lvupme.app.notification.NotificationHelper
 import com.lvupme.app.ui.components.CurriculumUnitsBottomSheet
+import com.lvupme.app.ui.components.UnitTheoryBottomSheet
 import com.lvupme.app.ui.theme.ChunkyProgressBar
 import com.lvupme.app.ui.theme.GamePillBadge
 import com.lvupme.app.ui.theme.GamifiedCard
 import com.lvupme.app.ui.theme.TactileButton
 import com.lvupme.app.ui.theme.TactileStyle
 import com.lvupme.app.ui.theme.game
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -103,6 +111,40 @@ fun HomeScreen(
 
     var deleteTarget by remember { mutableStateOf<SubjectEntity?>(null) }
     var unitSheetSubject by remember { mutableStateOf<SubjectEntity?>(null) }
+    var theoryTarget by remember { mutableStateOf<Pair<SubjectEntity, Long?>?>(null) }
+    var theoryRetryKey by remember { mutableIntStateOf(0) }
+    var theoryUnit by remember { mutableStateOf<CurriculumUnitEntity?>(null) }
+    var theoryCards by remember { mutableStateOf<List<LearningCardEntity>?>(null) }
+    var theoryError by remember { mutableStateOf<String?>(null) }
+
+    val openTheory: (SubjectEntity, Long?) -> Unit = { targetSubject, unitId ->
+        theoryUnit = null
+        theoryCards = null
+        theoryError = null
+        theoryTarget = targetSubject to unitId
+    }
+    val closeTheory: () -> Unit = {
+        theoryTarget = null
+        theoryUnit = null
+        theoryCards = null
+        theoryError = null
+    }
+
+    LaunchedEffect(theoryTarget, theoryRetryKey) {
+        val target = theoryTarget ?: return@LaunchedEffect
+        theoryUnit = null
+        theoryCards = null
+        theoryError = null
+        try {
+            val (u, cs) = repo.getUnitTheory(target.first.id, target.second)
+            theoryUnit = u
+            theoryCards = cs
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            theoryError = e.message ?: "단원 이론을 불러오지 못했습니다."
+        }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -336,6 +378,7 @@ fun HomeScreen(
                         onStudy = { onOpenStudy(item.subject.id, null) },
                         onExam = { onOpenExam(item.subject.id, null) },
                         onOpenUnits = { unitSheetSubject = item.subject },
+                        onOpenTheory = { openTheory(item.subject, null) },
                         onDelete = { deleteTarget = item.subject }
                     )
                 }
@@ -357,6 +400,29 @@ fun HomeScreen(
             },
             onExamUnit = { unitId ->
                 onOpenExam(targetSubject.id, unitId)
+            },
+            onTheoryUnit = { unitId ->
+                openTheory(targetSubject, unitId)
+            }
+        )
+    }
+
+    theoryTarget?.let { (targetSubject, _) ->
+        val resolvedUnit = theoryUnit
+        UnitTheoryBottomSheet(
+            unit = resolvedUnit,
+            cards = theoryCards,
+            errorMsg = theoryError,
+            ttsEnabled = targetSubject.ttsEnabled,
+            onSpeak = { text ->
+                container.ttsHelper.speak(text, targetSubject.ttsLocale, settings.ttsSpeechRate)
+            },
+            onRetry = { theoryRetryKey++ },
+            onDismiss = closeTheory,
+            primaryButtonText = "이론 확인 완료! 학습 시작하기",
+            onPrimaryAction = {
+                val focusId = if (resolvedUnit?.status == UnitStatus.COMPLETED) resolvedUnit.id else null
+                onOpenStudy(targetSubject.id, focusId)
             }
         )
     }
@@ -473,6 +539,7 @@ private fun SubjectGameCard(
     onStudy: () -> Unit,
     onExam: () -> Unit,
     onOpenUnits: () -> Unit,
+    onOpenTheory: () -> Unit,
     onDelete: () -> Unit
 ) {
     val g = MaterialTheme.game
@@ -564,6 +631,16 @@ private fun SubjectGameCard(
                         onDismissRequest = { menuExpanded = false }
                     ) {
                         DropdownMenuItem(
+                            text = { Text("현재 단원 이론 공부") },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenTheory()
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("단원 목록 · 과거 단원 복습") },
                             leadingIcon = {
                                 Icon(Icons.Default.FormatListNumbered, contentDescription = null)
@@ -640,22 +717,23 @@ private fun SubjectGameCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "단원 ${item.completedUnits}/${item.totalUnits} 완료 · 학습 카드 ${item.totalCards}개",
+                    "단원 ${item.completedUnits}/${item.totalUnits} 완료 · 카드 ${item.totalCards}개",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(Modifier.width(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (subject.ttsEnabled) {
-                        Text(
-                            "🔊 TTS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = g.emerald,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    GamePillBadge(
+                        text = "이론",
+                        containerColor = g.skySoft,
+                        contentColor = g.sky,
+                        icon = Icons.AutoMirrored.Filled.MenuBook,
+                        onClick = onOpenTheory
+                    )
                     GamePillBadge(
                         text = "단원 목록",
                         containerColor = g.violetSoft,
