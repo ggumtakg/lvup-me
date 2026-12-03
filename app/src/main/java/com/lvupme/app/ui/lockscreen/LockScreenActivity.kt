@@ -444,19 +444,27 @@ private fun LockScreenCardContent(
                                                     selectedChoice = ch
                                                     quizCorrect = isThisAnswer
                                                     quizAnswered = true
+                                                    if (isThisAnswer) {
+                                                        container.soundEffectManager.playCorrect(1)
+                                                    } else {
+                                                        container.soundEffectManager.playWrong()
+                                                    }
                                                     container.appScope.launch {
                                                         val existing = container.database.reviewDao().getByCard(c.id)
                                                             ?: SrsScheduler().defaultReviewState(c)
+                                                        val activeUnitId = container.database.curriculumDao().getActiveUnit(s.id)?.id
                                                         container.learningRepository.recordStudyAnswer(
                                                             scheduled = ScheduledQuestion(
                                                                 card = c,
                                                                 question = q,
                                                                 reviewState = existing,
-                                                                isFromPastReview = false
+                                                                isFromPastReview = activeUnitId != null && c.unitId != activeUnitId
                                                             ),
                                                             isCorrect = isThisAnswer,
-                                                            userInput = ch
+                                                            userInput = ch,
+                                                            backgroundScope = container.appScope
                                                         )
+                                                        container.learningRepository.refreshWidget()
                                                     }
                                                 }
                                             )

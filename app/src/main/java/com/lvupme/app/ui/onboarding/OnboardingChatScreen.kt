@@ -18,6 +18,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lvupme.app.AppContainer
@@ -64,6 +67,7 @@ data class OnboardingProposal(
 fun OnboardingChatScreen(
     container: AppContainer,
     onBack: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onProceedToLevelTest: (OnboardingProposal) -> Unit
 ) {
     val vm: OnboardingChatViewModel = viewModel(
@@ -165,21 +169,34 @@ fun OnboardingChatScreen(
 
                 vm.errorMsg?.let { err ->
                     item(key = "error") {
+                        val isApiKeyError = err.contains("API 키", ignoreCase = true) ||
+                            err.contains("API_KEY", ignoreCase = true) ||
+                            err.contains("401")
                         GamifiedCard(
                             containerColor = g.coralSoft,
                             borderColor = g.coral,
                             lipColor = g.coralLip
                         ) {
-                            Column(Modifier.padding(14.dp)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(err, color = g.coral, fontWeight = FontWeight.Bold)
-                                if (vm.failedMessage != null) {
-                                    Spacer(Modifier.height(8.dp))
-                                    TactileButton(
-                                        onClick = { vm.retryFailedMessage() },
-                                        style = TactileStyle.CORAL,
-                                        height = 40.dp
-                                    ) {
-                                        Text("다시 전송", fontWeight = FontWeight.ExtraBold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (isApiKeyError) {
+                                        TactileButton(
+                                            onClick = onOpenSettings,
+                                            style = TactileStyle.SKY,
+                                            height = 40.dp
+                                        ) {
+                                            Text("설정에서 API 키 입력", fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    }
+                                    if (vm.failedMessage != null) {
+                                        TactileButton(
+                                            onClick = { vm.retryFailedMessage() },
+                                            style = TactileStyle.CORAL,
+                                            height = 40.dp
+                                        ) {
+                                            Text("다시 전송", fontWeight = FontWeight.ExtraBold)
+                                        }
                                     }
                                 }
                             }
@@ -271,7 +288,15 @@ fun OnboardingChatScreen(
                     placeholder = { Text("배우고 싶은 과목이나 목표를 입력하세요") },
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f),
-                    maxLines = 3
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (vm.inputText.isNotBlank() && !vm.isLoading) {
+                                vm.sendMessage(vm.inputText)
+                            }
+                        }
+                    )
                 )
                 Spacer(Modifier.width(8.dp))
                 IconButton(

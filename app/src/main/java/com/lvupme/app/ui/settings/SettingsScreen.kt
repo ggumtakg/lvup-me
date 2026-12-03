@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -33,9 +34,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -43,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +65,7 @@ import com.lvupme.app.AppContainer
 import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.BackupPayload
 import com.lvupme.app.data.remote.GeminiClient
+import com.lvupme.app.domain.SoundCue
 import com.lvupme.app.lockscreen.LockScreenService
 import com.lvupme.app.notification.NotificationHelper
 import com.lvupme.app.ui.lockscreen.LockScreenActivity
@@ -88,7 +94,26 @@ fun SettingsScreen(container: AppContainer) {
     var modelInput by remember { mutableStateOf(settings.geminiModel) }
     var availableModels by remember { mutableStateOf<List<GeminiClient.GeminiModelInfo>>(emptyList()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusTick by remember { mutableIntStateOf(0) }
     var isBusy by remember { mutableStateOf(false) }
+    var showRestoreConfirmDialog by remember { mutableStateOf(false) }
+    var hasNotifPerm by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    fun postStatus(msg: String) {
+        statusMessage = msg
+        statusTick++
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasNotifPerm = NotificationHelper.hasNotificationPermission(context)
+    }
+
+    LaunchedEffect(statusTick) {
+        if (statusTick == 0) return@LaunchedEffect
+        val msg = statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+    }
 
     LaunchedEffect(storedApiKey) {
         if (apiKeyInput.isBlank() && storedApiKey.isNotBlank()) {
@@ -119,13 +144,14 @@ fun SettingsScreen(container: AppContainer) {
                     Uri.parse("package:${context.packageName}")
                 )
                 runCatching { context.startActivity(appInfoIntent) }
-                    .onFailure { statusMessage = "설정 화면을 열 수 없습니다. 기기 설정에서 직접 허용해 주세요." }
+                    .onFailure { postStatus("설정 화면을 열 수 없습니다. 기기 설정에서 직접 허용해 주세요.") }
             }
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        hasNotifPerm = granted
         Toast.makeText(
             context,
             if (granted) "알림 권한이 허용되었습니다." else "알림 권한이 거부되었습니다.",
@@ -146,9 +172,9 @@ fun SettingsScreen(container: AppContainer) {
                     }
                 }
             }.onSuccess {
-                statusMessage = "백업 파일 저장 완료!"
+                postStatus("백업 파일 저장 완료!")
             }.onFailure {
-                statusMessage = "백업 실패: ${it.message}"
+                postStatus("백업 실패: ${it.message}")
             }
         }
     }
@@ -184,9 +210,9 @@ fun SettingsScreen(container: AppContainer) {
                     NotificationHelper.cancelLockScreenCard(context)
                 }
             }.onSuccess {
-                statusMessage = "백업 복원이 완료되었습니다!"
+                postStatus("백업 복원이 완료되었습니다!")
             }.onFailure {
-                statusMessage = "복원 실패: ${it.message}"
+                postStatus("복원 실패: ${it.message}")
             }
         }
     }
@@ -195,6 +221,7 @@ fun SettingsScreen(container: AppContainer) {
         contentWindowInsets = WindowInsets(0),
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets(0),
@@ -288,7 +315,7 @@ fun SettingsScreen(container: AppContainer) {
                                 val sanitized = AppSettings.sanitizeModel(modelInput)
                                 modelInput = sanitized
                                 applySettings { it.copy(geminiModel = sanitized) }
-                                statusMessage = "API 키와 모델($sanitized)이 안전하게 저장되었습니다."
+                                postStatus("API 키와 모델($sanitized)이 안전하게 저장되었습니다.")
                             }
                         },
                         style = TactileStyle.EMERALD,
@@ -305,8 +332,10 @@ fun SettingsScreen(container: AppContainer) {
                                 val sanitized = AppSettings.sanitizeModel(modelInput)
                                 modelInput = sanitized
                                 container.settingsRepository.updateSettings { it.copy(geminiModel = sanitized) }
-                                statusMessage = runCatching { container.geminiClient.testConnection() }
-                                    .getOrElse { "연결 실패: ${it.message}" }
+                                postStatus(
+                                    runCatching { container.geminiClient.testConnection() }
+                                        .getOrElse { "연결 실패: ${it.message}" }
+                                )
                                 isBusy = false
                             }
                         },
@@ -327,14 +356,16 @@ fun SettingsScreen(container: AppContainer) {
                             runCatching { container.geminiClient.listAvailableModels() }
                                 .onSuccess { list ->
                                     availableModels = list
-                                    statusMessage = if (list.isEmpty()) {
-                                        "사용 가능한 텍스트 생성 Gemini 모델을 찾지 못했습니다."
-                                    } else {
-                                        "사용 가능한 모델 ${list.size}개를 불러왔습니다. 아래에서 선택하세요."
-                                    }
+                                    postStatus(
+                                        if (list.isEmpty()) {
+                                            "사용 가능한 텍스트 생성 Gemini 모델을 찾지 못했습니다."
+                                        } else {
+                                            "사용 가능한 모델 ${list.size}개를 불러왔습니다. 아래에서 선택하세요."
+                                        }
+                                    )
                                 }
                                 .onFailure { e ->
-                                    statusMessage = e.message ?: "모델 목록 조회 실패"
+                                    postStatus(e.message ?: "모델 목록 조회 실패")
                                 }
                             isBusy = false
                         }
@@ -369,7 +400,7 @@ fun SettingsScreen(container: AppContainer) {
                                 onClick = {
                                     modelInput = m.id
                                     applySettings { it.copy(geminiModel = m.id) }
-                                    statusMessage = "모델이 '${m.id}'로 변경되었습니다."
+                                    postStatus("모델이 '${m.id}'로 변경되었습니다.")
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = g.emeraldSoft,
@@ -454,10 +485,12 @@ fun SettingsScreen(container: AppContainer) {
                         if (isBusy) return@TactileButton
                         isBusy = true
                         scope.launch {
-                            statusMessage = runCatching {
-                                val count = container.learningRepository.prefetchUpcomingForAllSubjects()
-                                "사전 생성 완료: 새 개념 카드 ${count}개 추가"
-                            }.getOrElse { "사전 생성 실패: ${it.message}" }
+                            postStatus(
+                                runCatching {
+                                    val count = container.learningRepository.prefetchUpcomingForAllSubjects()
+                                    "사전 생성 완료: 새 개념 카드 ${count}개 추가"
+                                }.getOrElse { "사전 생성 실패: ${it.message}" }
+                            )
                             isBusy = false
                         }
                     },
@@ -495,13 +528,22 @@ fun SettingsScreen(container: AppContainer) {
                     Spacer(Modifier.height(8.dp))
                 }
 
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
+                    Text(
+                        "Android 13 이상에서는 잠금화면 대기 서비스 유지를 위해 알림 권한 허용도 권장됩니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+
                 ToggleSettingRow(
                     title = "화면 켤 때 잠금화면 학습 카드 표시",
                     checked = settings.lockScreenOverlayEnabled && canOverlay,
                     onCheckedChange = { enabled ->
                         canOverlay = Settings.canDrawOverlays(context)
                         if (enabled && !canOverlay) {
-                            statusMessage = "먼저 위의 '다른 앱 위에 표시 권한 허용하기'를 켜주세요."
+                            postStatus("먼저 위의 '다른 앱 위에 표시 권한 허용하기'를 켜주세요.")
                             openOverlayPermissionSettings()
                         } else {
                             scope.launch {
@@ -511,11 +553,13 @@ fun SettingsScreen(container: AppContainer) {
                                 }
                                 WorkScheduler.syncDiff(context, prev, updated)
                                 val ok = LockScreenService.sync(context, enabled)
-                                statusMessage = when {
-                                    enabled && ok -> "잠금화면 학습 카드가 활성화되었습니다! 화면을 껐다 켜보세요."
-                                    enabled && !ok -> "잠금화면 서비스 시작이 제한되었습니다. 앱을 다시 연 뒤 시도해 주세요."
-                                    else -> "잠금화면 학습 카드가 비활성화되었습니다."
-                                }
+                                postStatus(
+                                    when {
+                                        enabled && ok -> "잠금화면 학습 카드가 활성화되었습니다! 화면을 껐다 켜보세요."
+                                        enabled && !ok -> "잠금화면 서비스 시작이 제한되었습니다. 앱을 다시 연 뒤 시도해 주세요."
+                                        else -> "잠금화면 학습 카드가 비활성화되었습니다."
+                                    }
+                                )
                             }
                         }
                     }
@@ -540,9 +584,7 @@ fun SettingsScreen(container: AppContainer) {
 
             // 5. Lock Screen Notification Card & Reminder Notifications
             SettingsSection("잠금화면 지식 알림 & 학습 리마인더") {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    !NotificationHelper.hasNotificationPermission(context)
-                ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
                     TactileButton(
                         onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
                         style = TactileStyle.GOLD,
@@ -596,7 +638,7 @@ fun SettingsScreen(container: AppContainer) {
                         scope.launch {
                             val cardTriple = container.learningRepository.getMainWidgetCard(advanceIndex = false)
                             if (cardTriple == null) {
-                                statusMessage = "표시할 메인 과목 카드가 없습니다. 과목을 먼저 추가해 주세요."
+                                postStatus("표시할 메인 과목 카드가 없습니다. 과목을 먼저 추가해 주세요.")
                             } else {
                                 val (sub, _, card) = cardTriple
                                 NotificationHelper.showLockScreenCard(
@@ -610,7 +652,7 @@ fun SettingsScreen(container: AppContainer) {
                                     ongoing = settings.lockScreenOngoing,
                                     silentUpdate = false
                                 )
-                                statusMessage = "잠금화면 알림 카드를 지금 발송했습니다!"
+                                postStatus("잠금화면 알림 카드를 지금 발송했습니다!")
                             }
                         }
                     },
@@ -649,8 +691,32 @@ fun SettingsScreen(container: AppContainer) {
                 )
             }
 
-            // 6. TTS Settings
-            SettingsSection("TTS 발음 읽기 설정") {
+            // 6. Sound Effects & TTS Settings
+            SettingsSection("효과음 & TTS 발음 설정") {
+                ToggleSettingRow(
+                    title = "학습·성취 효과음 켜기 (정답·단원 완료·시험 합격)",
+                    checked = settings.soundEffectsEnabled,
+                    onCheckedChange = { c ->
+                        applySettings { it.copy(soundEffectsEnabled = c) }
+                        if (c) {
+                            container.soundEffectManager.play(SoundCue.CORRECT, forcePreview = true)
+                        }
+                    }
+                )
+                TactileButton(
+                    onClick = {
+                        container.soundEffectManager.play(SoundCue.EXAM_PASS, forcePreview = true)
+                    },
+                    style = TactileStyle.NEUTRAL,
+                    height = 42.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("🎵 축하 효과음 미리 듣기", fontWeight = FontWeight.Bold)
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    color = g.cardBorder
+                )
                 ToggleSettingRow(
                     title = "카드 표시 시 자동 발음 재생",
                     checked = settings.ttsAutoPlayDefault,
@@ -687,7 +753,7 @@ fun SettingsScreen(container: AppContainer) {
                     ) { Text("백업 내보내기", fontWeight = FontWeight.ExtraBold) }
 
                     TactileButton(
-                        onClick = { importLauncher.launch(arrayOf("application/json")) },
+                        onClick = { showRestoreConfirmDialog = true },
                         style = TactileStyle.NEUTRAL,
                         height = 44.dp,
                         modifier = Modifier.weight(1f)
@@ -697,6 +763,31 @@ fun SettingsScreen(container: AppContainer) {
 
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showRestoreConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirmDialog = false },
+            title = { Text("백업에서 복원할까요?", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text("백업 파일을 불러오면 현재 기기의 모든 과목과 학습·시험 기록이 백업 파일 내용으로 완전히 덮어씌워집니다. 계속할까요?")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRestoreConfirmDialog = false
+                        importLauncher.launch(arrayOf("application/json"))
+                    }
+                ) {
+                    Text("복원 파일 선택", color = g.coral, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirmDialog = false }) {
+                    Text("취소", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 

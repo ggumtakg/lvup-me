@@ -91,4 +91,15 @@ class CoreUtilsTest {
         assertEquals(7, dto.units.first().orderIndex)
         assertEquals("실전 비즈니스 협상 표현", dto.units.first().title)
     }
+
+    @Test
+    fun appSettingsSoundEffectsDefaultTrueAndLegacyJsonCompatible() {
+        val json = Json { ignoreUnknownKeys = true }
+        assertTrue(AppSettings().soundEffectsEnabled)
+
+        val legacySettingsJson = """{"geminiModel":"gemini-2.5-flash","dailyGoalQuestions":20}"""
+        val parsed = json.decodeFromString<AppSettings>(legacySettingsJson)
+        assertTrue("Legacy backup without soundEffectsEnabled should default to true", parsed.soundEffectsEnabled)
+        assertEquals(20, parsed.dailyGoalQuestions)
+    }
 }

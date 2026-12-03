@@ -327,4 +327,103 @@ class SrsSchedulerTest {
         )
         assertEquals(null, picked)
     }
+
+    @Test
+    fun brandNewUnseenCardNeverStartsWithColdShortAnswer() {
+        val card = LearningCardEntity(id = 20, subjectId = 1, unitId = 1, unitOrderIndex = 1, title = "New", microSummary = "", detailExplanation = "")
+        val mc = QuizQuestionEntity(id = 201, subjectId = 1, unitId = 1, cardId = 20, type = QuestionType.MULTIPLE_CHOICE, prompt = "MC", answerText = "A")
+        val sa = QuizQuestionEntity(id = 202, subjectId = 1, unitId = 1, cardId = 20, type = QuestionType.SHORT_ANSWER, prompt = "SA", answerText = "A")
+        val brandNew = ReviewStateEntity(cardId = 20, subjectId = 1, unitId = 1, unitOrderIndex = 1, masteryLevel = 0, totalAttempts = 0)
+
+        val picked = scheduler.pickQuestionType(
+            cardQuestions = listOf(mc, sa),
+            state = brandNew,
+            settings = AppSettings(mcPercent = 50),
+            recentQuestionTypes = List(10) { QuestionType.MULTIPLE_CHOICE }
+        )
+        assertEquals(QuestionType.MULTIPLE_CHOICE, picked.type)
+    }
+
+    @Test
+    fun overdueStage1CardIsNotStarvedAtStage3Unit15() {
+        val now = 5_000_000_000L
+        val stage1Card = LearningCardEntity(id = 1, subjectId = 1, unitId = 1, unitOrderIndex = 1, title = "Stage1", microSummary = "", detailExplanation = "")
+        val stage3Card = LearningCardEntity(id = 2, subjectId = 1, unitId = 14, unitOrderIndex = 14, title = "Stage3", microSummary = "", detailExplanation = "")
+
+        val overdueStage1 = ReviewStateEntity(
+            cardId = 1, subjectId = 1, unitId = 1, unitOrderIndex = 1,
+            totalAttempts = 4, wrongCount = 1,
+            lastReviewedAt = now - 7 * 86_400_000L,
+            nextReviewAt = now - 3 * 86_400_000L // 3 days overdue
+        )
+        val freshStage3 = ReviewStateEntity(
+            cardId = 2, subjectId = 1, unitId = 14, unitOrderIndex = 14,
+            totalAttempts = 4, wrongCount = 0,
+            lastReviewedAt = now - 3_600_000L,
+            nextReviewAt = now + 24 * 3_600_000L // not due yet
+        )
+
+        val pStage1 = scheduler.computePastReviewPriority(stage1Card, overdueStage1, activeUnitOrder = 15, nowMillis = now)
+        val pStage3 = scheduler.computePastReviewPriority(stage3Card, freshStage3, activeUnitOrder = 15, nowMillis = now)
+        assertTrue("Overdue Stage 1 card ($pStage1) must outrank non-due Stage 3 card ($pStage3)", pStage1 > pStage3)
+    }
+
+    @Test
+    fun currentUnitPrioritizesUnmasteredCardOverAlreadyMasteredCooldownCard() {
+        val now = 6_000_000_000L
+        val masteredCard = LearningCardEntity(id = 1, subjectId = 1, unitId = 1, unitOrderIndex = 1, title = "Mastered", microSummary = "", detailExplanation = "")
+        val unmasteredCard = LearningCardEntity(id = 2, subjectId = 1, unitId = 1, unitOrderIndex = 1, title = "HalfDone", microSummary = "", detailExplanation = "")
+        val qs = listOf(
+            QuizQuestionEntity(id = 11, subjectId = 1, unitId = 1, cardId = 1, type = QuestionType.MULTIPLE_CHOICE, prompt = "Q1", answerText = "A"),
+            QuizQuestionEntity(id = 21, subjectId = 1, unitId = 1, cardId = 2, type = QuestionType.MULTIPLE_CHOICE, prompt = "Q2", answerText = "A")
+        )
+        val states = mapOf(
+            1L to ReviewStateEntity(cardId = 1, subjectId = 1, unitId = 1, unitOrderIndex = 1, masteryLevel = 3, totalAttempts = 3, nextReviewAt = now + 10_000_000L, lastReviewedAt = now - 50_000L),
+            2L to ReviewStateEntity(cardId = 2, subjectId = 1, unitId = 1, unitOrderIndex = 1, masteryLevel = 1, totalAttempts = 1, nextReviewAt = now + 10_000_000L, lastReviewedAt = now - 10_000L)
+        )
+
+        val picked = scheduler.selectNextQuestion(
+            activeUnitId = 1,
+            activeUnitOrder = 1,
+            cards = listOf(masteredCard, unmasteredCard),
+            questions = qs,
+            states = states,
+            settings = AppSettings(),
+            sessionIndex = 0,
+            recentCardIds = emptyList(),
+            recentQuestionTypes = emptyList(),
+            nowMillis = now
+        )
+        assertEquals(2L, picked?.card?.id)
+    }
+
+    @Test
+    fun focusedUnitReviewSkipMovesToDifferentUncoveredCard() {
+        val now = 7_000_000_000L
+        val cards = listOf(1L, 2L, 3L).map { id ->
+            LearningCardEntity(id = id, subjectId = 1, unitId = 1, unitOrderIndex = 1, title = "C$id", microSummary = "", detailExplanation = "")
+        }
+        val qs = cards.map { c ->
+            QuizQuestionEntity(id = c.id * 10, subjectId = 1, unitId = 1, cardId = c.id, type = QuestionType.MULTIPLE_CHOICE, prompt = "Q${c.id}", answerText = "A")
+        }
+        val states = mapOf(
+            1L to ReviewStateEntity(cardId = 1, subjectId = 1, unitId = 1, unitOrderIndex = 1, isWeak = true, wrongCount = 3)
+        )
+        val skipped = scheduler.selectNextQuestion(
+            activeUnitId = 1,
+            activeUnitOrder = 1,
+            cards = cards,
+            questions = qs,
+            states = states,
+            settings = AppSettings(),
+            sessionIndex = 0,
+            recentCardIds = listOf(1L),
+            recentQuestionTypes = emptyList(),
+            nowMillis = now,
+            focusUnitOnly = true,
+            sessionCoveredCardIds = emptySet()
+        )
+        assertNotNull(skipped)
+        assertTrue("Skipping weak card 1 should select another uncovered card", skipped!!.card.id != 1L)
+    }
 }

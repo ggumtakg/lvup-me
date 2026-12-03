@@ -56,6 +56,8 @@ class LockScreenService : Service() {
     private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     private var screenReceiver: BroadcastReceiver? = null
+    @Volatile
+    private var lastAdvanceMillis: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -149,8 +151,16 @@ class LockScreenService : Service() {
             if (isWithinDnd(hour, settings.dndStartHour, settings.dndEndHour)) {
                 return@launch
             }
-            val hasCard = container.learningRepository.getMainWidgetCard(advanceIndex = false) != null
+            val nowMillis = System.currentTimeMillis()
+            val shouldAdvance = lastAdvanceMillis > 0L && (nowMillis - lastAdvanceMillis) >= 3 * 60_000L
+            val hasCard = container.learningRepository.getMainWidgetCard(advanceIndex = shouldAdvance) != null
             if (!hasCard) return@launch
+            if (shouldAdvance || lastAdvanceMillis == 0L) {
+                lastAdvanceMillis = nowMillis
+                if (shouldAdvance) {
+                    container.learningRepository.refreshWidget()
+                }
+            }
 
             val lockIntent = Intent(this@LockScreenService, LockScreenActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or

@@ -116,6 +116,15 @@ fun HomeScreen(
     var deleteTarget by remember { mutableStateOf<SubjectEntity?>(null) }
     var unitSheetSubject by remember { mutableStateOf<SubjectEntity?>(null) }
     var expandTargetSubjectId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showApiKeyGuideDialog by remember { mutableStateOf(false) }
+
+    val addSubjectSafely: () -> Unit = {
+        if (apiKey.isBlank()) {
+            showApiKeyGuideDialog = true
+        } else {
+            onAddSubject()
+        }
+    }
     var theoryTarget by remember { mutableStateOf<Pair<SubjectEntity, Long?>?>(null) }
     var theoryRetryKey by remember { mutableIntStateOf(0) }
     var theoryUnit by remember { mutableStateOf<CurriculumUnitEntity?>(null) }
@@ -201,7 +210,7 @@ fun HomeScreen(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = onAddSubject,
+                onClick = addSubjectSafely,
                 containerColor = g.violet,
                 contentColor = Color.White,
                 shape = RoundedCornerShape(18.dp),
@@ -331,7 +340,7 @@ fun HomeScreen(
                             )
                             Spacer(Modifier.height(16.dp))
                             TactileButton(
-                                onClick = onAddSubject,
+                                onClick = addSubjectSafely,
                                 style = TactileStyle.EMERALD,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -450,6 +459,31 @@ fun HomeScreen(
             onPrimaryAction = {
                 val focusId = if (resolvedUnit?.status == UnitStatus.COMPLETED) resolvedUnit.id else null
                 onOpenStudy(targetSubject.id, focusId)
+            }
+        )
+    }
+
+    if (showApiKeyGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showApiKeyGuideDialog = false },
+            title = { Text("Gemini API 키가 필요해요", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text("AI와 대화하며 새 과목과 커리큘럼을 만들려면 먼저 설정에서 개인 Gemini API 키를 등록해 주세요.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showApiKeyGuideDialog = false
+                        onOpenSettings()
+                    }
+                ) {
+                    Text("설정으로 이동", color = g.emerald, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showApiKeyGuideDialog = false }) {
+                    Text("닫기")
+                }
             }
         )
     }

@@ -29,7 +29,7 @@ class BackupManager(
     private val settingsRepository: SettingsRepository
 ) {
     private val json = Json {
-        prettyPrint = true
+        prettyPrint = false
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
@@ -97,6 +97,7 @@ class BackupManager(
             if (validAttempts.isNotEmpty()) db.attemptDao().insertAll(validAttempts)
             if (payload.exams.isNotEmpty()) db.examDao().insertAll(payload.exams)
         }
+        settingsRepository.clearViewedTheoryUnits()
         return settingsRepository.updateSettings { payload.settings }
     }
 }

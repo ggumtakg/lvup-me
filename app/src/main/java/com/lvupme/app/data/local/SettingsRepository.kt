@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -39,6 +40,7 @@ data class AppSettings(
     val reminderMinute: Int = 0,
     val ttsAutoPlayDefault: Boolean = false,
     val ttsSpeechRate: Float = 1.0f,
+    val soundEffectsEnabled: Boolean = true,
     val widgetCardIndex: Int = 0,
     val themeMode: String = "SYSTEM"
 ) {
@@ -83,8 +85,10 @@ class SettingsRepository(private val context: Context) {
         val REMINDER_MINUTE = intPreferencesKey("reminder_minute")
         val TTS_AUTO_PLAY = booleanPreferencesKey("tts_auto_play_default")
         val TTS_SPEECH_RATE = floatPreferencesKey("tts_speech_rate")
+        val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
         val WIDGET_CARD_INDEX = intPreferencesKey("widget_card_index")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val VIEWED_THEORY_UNIT_IDS = stringSetPreferencesKey("viewed_theory_unit_ids")
     }
 
     private fun Preferences.toAppSettings(): AppSettings = AppSettings(
@@ -109,11 +113,32 @@ class SettingsRepository(private val context: Context) {
         reminderMinute = (this[Keys.REMINDER_MINUTE] ?: 0).coerceIn(0, 59),
         ttsAutoPlayDefault = this[Keys.TTS_AUTO_PLAY] ?: false,
         ttsSpeechRate = (this[Keys.TTS_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 2.0f),
+        soundEffectsEnabled = this[Keys.SOUND_EFFECTS_ENABLED] ?: true,
         widgetCardIndex = (this[Keys.WIDGET_CARD_INDEX] ?: 0).coerceAtLeast(0),
         themeMode = AppSettings.sanitizeThemeMode(this[Keys.THEME_MODE] ?: "SYSTEM")
     )
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { it.toAppSettings() }
+
+    val viewedTheoryUnitIdsFlow: Flow<Set<Long>> = context.dataStore.data.map { p ->
+        p[Keys.VIEWED_THEORY_UNIT_IDS].orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
+    }
+
+    suspend fun getViewedTheoryUnitIds(): Set<Long> = viewedTheoryUnitIdsFlow.first()
+
+    suspend fun markTheoryUnitViewed(unitId: Long) {
+        if (unitId <= 0L) return
+        context.dataStore.edit { p ->
+            val current = p[Keys.VIEWED_THEORY_UNIT_IDS].orEmpty()
+            p[Keys.VIEWED_THEORY_UNIT_IDS] = current + unitId.toString()
+        }
+    }
+
+    suspend fun clearViewedTheoryUnits() {
+        context.dataStore.edit { p ->
+            p.remove(Keys.VIEWED_THEORY_UNIT_IDS)
+        }
+    }
 
     val apiKeyFlow: Flow<String> = context.dataStore.data.map { p ->
         KeystoreCrypto.decrypt(p[Keys.API_KEY_ENC] ?: "")
@@ -184,6 +209,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.REMINDER_MINUTE] = sanitized.reminderMinute
             p[Keys.TTS_AUTO_PLAY] = sanitized.ttsAutoPlayDefault
             p[Keys.TTS_SPEECH_RATE] = sanitized.ttsSpeechRate
+            p[Keys.SOUND_EFFECTS_ENABLED] = sanitized.soundEffectsEnabled
             p[Keys.WIDGET_CARD_INDEX] = sanitized.widgetCardIndex
             p[Keys.THEME_MODE] = sanitized.themeMode
             result = sanitized

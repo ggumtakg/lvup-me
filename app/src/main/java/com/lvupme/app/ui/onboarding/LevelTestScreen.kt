@@ -1,5 +1,6 @@
 package com.lvupme.app.ui.onboarding
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,11 +11,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -23,17 +29,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lvupme.app.AppContainer
+import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.QuestionType
 import com.lvupme.app.domain.AnswerGrader
 import com.lvupme.app.ui.theme.ChoiceTileCard
@@ -60,6 +75,25 @@ fun LevelTestScreen(
         factory = lvUpViewModelFactory { LevelTestViewModel(container, proposal) }
     )
     val g = MaterialTheme.game
+    val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
+    var showExitDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(vm.savedSubjectId) {
+        vm.savedSubjectId?.let(onFinished)
+    }
+
+    val inProgress = vm.questions.isNotEmpty() && vm.evaluation == null
+    val handleBack: () -> Unit = {
+        when {
+            vm.isSaving -> Unit
+            inProgress -> showExitDialog = true
+            else -> onBack()
+        }
+    }
+
+    BackHandler(enabled = vm.isSaving || inProgress) {
+        handleBack()
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -80,7 +114,7 @@ fun LevelTestScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = handleBack, enabled = !vm.isSaving) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
                     }
                 }
@@ -168,9 +202,25 @@ fun LevelTestScreen(
                         }
                     }
 
+                    vm.saveErrorMsg?.let { saveErr ->
+                        GamifiedCard(
+                            containerColor = g.coralSoft,
+                            borderColor = g.coral,
+                            lipColor = g.coralLip,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                saveErr,
+                                modifier = Modifier.padding(14.dp),
+                                color = g.coral,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
                     Spacer(Modifier.height(6.dp))
                     TactileButton(
-                        onClick = { vm.saveCurriculumAndStart(onFinished) },
+                        onClick = { vm.saveCurriculumAndStart() },
                         enabled = !vm.isSaving,
                         style = TactileStyle.EMERALD,
                         modifier = Modifier.fillMaxWidth()
@@ -204,11 +254,36 @@ fun LevelTestScreen(
                     GamifiedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(18.dp)) {
                             val maxWords = AnswerGrader.maxAllowedWords(q.answerText)
-                            GamePillBadge(
-                                text = if (q.type == QuestionType.SHORT_ANSWER) "주관식 (최대 ${maxWords}단어)" else "객관식",
-                                containerColor = if (q.type == QuestionType.SHORT_ANSWER) g.violetSoft else g.skySoft,
-                                contentColor = if (q.type == QuestionType.SHORT_ANSWER) g.violet else g.sky
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GamePillBadge(
+                                    text = if (q.type == QuestionType.SHORT_ANSWER) "주관식 (최대 ${maxWords}단어)" else "객관식",
+                                    containerColor = if (q.type == QuestionType.SHORT_ANSWER) g.violetSoft else g.skySoft,
+                                    contentColor = if (q.type == QuestionType.SHORT_ANSWER) g.violet else g.sky
+                                )
+                                if (proposal.ttsEnabled && q.prompt.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            container.ttsHelper.speak(
+                                                q.prompt,
+                                                proposal.ttsLocale.ifBlank { "en-US" },
+                                                settings.ttsSpeechRate
+                                            )
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.VolumeUp,
+                                            contentDescription = "문제 듣기",
+                                            tint = g.sky,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Spacer(Modifier.height(10.dp))
                             Text(q.prompt, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         }
@@ -243,7 +318,15 @@ fun LevelTestScreen(
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            if (vm.shortInput.isNotBlank() && words <= maxWords) {
+                                                vm.submitAnswer(q, vm.shortInput)
+                                            }
+                                        }
+                                    )
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 TactileButton(
@@ -272,5 +355,28 @@ fun LevelTestScreen(
                 }
             }
         }
+    }
+
+    if (showExitDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitDialog = false },
+            title = { Text("수준 테스트를 중단할까요?", fontWeight = FontWeight.ExtraBold) },
+            text = { Text("지금 나가면 진행 중인 수준 진단 답안이 사라집니다.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExitDialog = false
+                        onBack()
+                    }
+                ) {
+                    Text("나가기", color = g.coral, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitDialog = false }) {
+                    Text("계속 풀기", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }

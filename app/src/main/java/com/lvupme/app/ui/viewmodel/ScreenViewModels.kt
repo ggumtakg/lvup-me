@@ -29,6 +29,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
+private fun List<LevelTestQuestionDto>.shuffleMcChoices(): List<LevelTestQuestionDto> = map { q ->
+    if (q.type == QuestionType.MULTIPLE_CHOICE && q.choices.size > 1) {
+        q.copy(choices = q.choices.shuffled())
+    } else q
+}
+
 fun <T : ViewModel> lvUpViewModelFactory(creator: () -> T): ViewModelProvider.Factory {
     return object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -150,6 +156,10 @@ class LevelTestViewModel(
         private set
     var isSaving by mutableStateOf(false)
         private set
+    var saveErrorMsg by mutableStateOf<String?>(null)
+        private set
+    var savedSubjectId by mutableStateOf<Long?>(null)
+        private set
 
     init {
         loadTest()
@@ -170,7 +180,7 @@ class LevelTestViewModel(
                 if (dto.questions.isEmpty()) {
                     errorMsg = "AI가 수준 테스트 문항을 생성하지 못했습니다. 다시 시도해 주세요."
                 } else {
-                    questions = dto.questions
+                    questions = dto.questions.shuffleMcChoices()
                     currentIndex = 0
                     answerRecords.clear()
                 }
@@ -183,6 +193,7 @@ class LevelTestViewModel(
     }
 
     fun submitAnswer(q: LevelTestQuestionDto, userAns: String) {
+        if (isLoading || evaluation != null || questions.getOrNull(currentIndex) != q) return
         val correct = if (q.type == QuestionType.SHORT_ANSWER) {
             AnswerGrader.gradeShortAnswer(userAns, q.answerText, q.acceptedAnswers).isCorrect
         } else {
@@ -216,6 +227,7 @@ class LevelTestViewModel(
             }.onSuccess { eval ->
                 evaluation = eval
                 isLoading = false
+                container.soundEffectManager.playExamResult(passed = true)
             }.onFailure { e ->
                 errorMsg = e.message ?: "수준 평가 중 오류가 발생했습니다."
                 isLoading = false
@@ -223,10 +235,11 @@ class LevelTestViewModel(
         }
     }
 
-    fun saveCurriculumAndStart(onFinished: (Long) -> Unit) {
+    fun saveCurriculumAndStart() {
         val eval = evaluation ?: return
-        if (isSaving) return
+        if (isSaving || savedSubjectId != null) return
         isSaving = true
+        saveErrorMsg = null
         val correctCount = answerRecords.count { it.third }
         val total = answerRecords.size
         // Run creation on appScope so screen rotation/back doesn't corrupt partial saves
@@ -246,9 +259,9 @@ class LevelTestViewModel(
             viewModelScope.launch {
                 isSaving = false
                 if (subjectId != null) {
-                    onFinished(subjectId)
+                    savedSubjectId = subjectId
                 } else {
-                    errorMsg = "커리큘럼 저장에 실패했습니다. 다시 시도해 주세요."
+                    saveErrorMsg = "커리큘럼 저장에 실패했습니다. 다시 시도해 주세요."
                 }
             }
         }
@@ -265,7 +278,8 @@ class StudyViewModel(
     private val container: AppContainer,
     val subjectId: Long,
     initialPinnedCardId: Long?,
-    initialFocusUnitId: Long? = null
+    initialFocusUnitId: Long? = null,
+    initialContinueAfterComplete: Boolean = false
 ) : ViewModel() {
     private val repo = container.learningRepository
     private val json = Json { ignoreUnknownKeys = true }
@@ -289,8 +303,9 @@ class StudyViewModel(
     // 100% completion gate for active unit (방식 A)
     var showUnitCompleteGate by mutableStateOf(false)
         private set
-    var continueAfterUnitComplete by mutableStateOf(false)
+    var continueAfterUnitComplete by mutableStateOf(initialContinueAfterComplete)
         private set
+    private var hadUnfinishedActiveUnitInSession = false
 
     // Focused single-round review state for completed past units (방식 1)
     private val reviewRoundCoveredIds = mutableSetOf<Long>()
@@ -352,6 +367,8 @@ class StudyViewModel(
         private set
     var reinforcementCreated by mutableStateOf(false)
         private set
+    var backgroundReinforcementNotice by mutableStateOf(false)
+        private set
     var shuffledChoices by mutableStateOf<List<String>>(emptyList())
         private set
 
@@ -364,9 +381,7 @@ class StudyViewModel(
         private set
     var theoryError by mutableStateOf<String?>(null)
         private set
-    private val theoryViewedUnitIds = mutableSetOf<Long>()
-    var theoryViewedVersion by mutableIntStateOf(0)
-        private set
+    private var viewedTheoryUnitIds by mutableStateOf<Set<Long>>(emptySet())
     private var theoryRequestedUnitId: Long? = null
     private var theoryToken = 0L
     private var theoryJob: Job? = null
@@ -374,13 +389,11 @@ class StudyViewModel(
     val shouldSuggestPreStudyTheory: Boolean
         get() {
             val u = activeUnit ?: return false
-            // Read theoryViewedVersion so Compose recomposes after viewing theory
-            val viewedSnapshot = theoryViewedVersion >= 0 && u.id in theoryViewedUnitIds
             return !isPastUnitReviewMode &&
                 !allUnitsCompleted &&
                 !showUnitCompleteGate &&
                 unitPracticedCount == 0 &&
-                !viewedSnapshot
+                u.id !in viewedTheoryUnitIds
         }
 
     private var pendingCommit: PendingStudyCommit? = null
@@ -395,7 +408,31 @@ class StudyViewModel(
 
     init {
         observeCurriculumUnitChanges()
+        observeViewedTheoryUnits()
+        observeReinforcementEvents()
         loadNextQuestion(prefetchIfMissing = false)
+    }
+
+    private fun observeViewedTheoryUnits() {
+        viewModelScope.launch {
+            container.settingsRepository.viewedTheoryUnitIdsFlow.collect { ids ->
+                viewedTheoryUnitIds = ids
+            }
+        }
+    }
+
+    private fun observeReinforcementEvents() {
+        viewModelScope.launch {
+            repo.reinforcementEvents.collect { event ->
+                if (event.subjectId == subjectId) {
+                    if (answered && currentScheduled?.card?.id == event.cardId) {
+                        reinforcementCreated = true
+                    } else {
+                        backgroundReinforcementNotice = true
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -489,6 +526,19 @@ class StudyViewModel(
         loadNextQuestion(prefetchIfMissing = false)
     }
 
+    fun applyExtraPracticeArg(extra: Boolean) {
+        if (!extra || continueAfterUnitComplete) return
+        continueAfterUnitComplete = true
+        if (showUnitCompleteGate) {
+            showUnitCompleteGate = false
+            loadNextQuestion(prefetchIfMissing = false)
+        }
+    }
+
+    fun dismissBackgroundReinforcementNotice() {
+        backgroundReinforcementNotice = false
+    }
+
     fun continueExtraPracticeAfterUnitComplete() {
         continueAfterUnitComplete = true
         showUnitCompleteGate = false
@@ -512,11 +562,26 @@ class StudyViewModel(
         offerAiRecheck = false
         val targetUnitSnapshot = focusUnitId
         val deferred = container.appScope.async {
-            val generated = repo.recordStudyAnswer(pending.scheduled, pending.isCorrect, pending.userInput)
+            val generated = repo.recordStudyAnswer(
+                pending.scheduled,
+                pending.isCorrect,
+                pending.userInput,
+                backgroundScope = container.appScope
+            )
             val readiness = repo.getUnitReadiness(subjectId, targetUnitId = targetUnitSnapshot)
             generated to readiness
         }
         activeCommitDeferred = deferred
+    }
+
+    fun skipCurrentCard() {
+        val current = currentScheduled ?: return
+        if (answered || isLoading) return
+        recentCardIds.add(current.card.id)
+        if (current.isFromPastReview) {
+            recentPastCardIds.add(current.card.id)
+        }
+        loadNextQuestion(prefetchIfMissing = false)
     }
 
     fun toggleLessonCard() {
@@ -539,8 +604,6 @@ class StudyViewModel(
                 theoryUnit = unit
                 theoryCards = cards
                 if (unit != null) {
-                    theoryViewedUnitIds.add(unit.id)
-                    theoryViewedVersion++
                     if (cards.isNotEmpty()) {
                         if (currentScheduled == null && !isLoading && !showUnitCompleteGate && !showPastReviewCompleteGate) {
                             loadNextQuestion(prefetchIfMissing = false, autoSpeak = false)
@@ -571,17 +634,24 @@ class StudyViewModel(
     }
 
     private fun applyReadiness(readiness: com.lvupme.app.data.repository.UnitReadiness) {
+        val unitChanged = readiness.unit?.id != activeUnit?.id
         activeUnit = readiness.unit
         unitReadiness = readiness.readiness
         unitPracticedCount = readiness.practicedCards
         unitTotalCards = readiness.totalCards
         allUnitsCompleted = readiness.allUnitsCompleted
         isPastUnitReviewMode = readiness.isFocusUnitReview
+        if (unitChanged) {
+            hadUnfinishedActiveUnitInSession = false
+        }
+        if (!readiness.isFocusUnitReview && !readiness.allUnitsCompleted && readiness.totalCards > 0 && readiness.readiness < 1f) {
+            hadUnfinishedActiveUnitInSession = true
+        }
         if (focusUnitId != null && (!readiness.isFocusUnitReview || readiness.unit?.id != focusUnitId)) {
             focusUnitId = null
         }
-        if (readiness.isFocusUnitReview && reviewRoundTargetTotal == 0 && readiness.totalCards > 0) {
-            reviewRoundTargetTotal = readiness.totalCards
+        if (readiness.isFocusUnitReview && reviewRoundTargetTotal == 0 && readiness.focusRoundTotalCards > 0) {
+            reviewRoundTargetTotal = readiness.focusRoundTotalCards
         }
     }
 
@@ -595,7 +665,12 @@ class StudyViewModel(
         val modeSnap = modeToken
         val qSnap = questionToken
         val deferred = container.appScope.async {
-            val generated = repo.recordStudyAnswer(pending.scheduled, pending.isCorrect, pending.userInput)
+            val generated = repo.recordStudyAnswer(
+                pending.scheduled,
+                pending.isCorrect,
+                pending.userInput,
+                backgroundScope = container.appScope
+            )
             val readiness = repo.getUnitReadiness(subjectId, targetUnitId = targetUnitSnapshot)
             generated to readiness
         }
@@ -625,6 +700,7 @@ class StudyViewModel(
             feedbackReason = ""
             offerAiRecheck = false
             reinforcementCreated = false
+            backgroundReinforcementNotice = false
             showLessonCard = false
 
             // Ensure any deferred/in-flight answer commit finishes BEFORE selecting next card
@@ -674,9 +750,13 @@ class StudyViewModel(
 
                 // Gate 1: Focused past-unit review round completed (snapshot target prevents mid-round shift)
                 if (isPastUnitReviewMode && roundTarget > 0 && reviewRoundCompletedCount >= roundTarget && pinnedNow == null) {
+                    val wasAlreadyGated = showPastReviewCompleteGate
                     showPastReviewCompleteGate = true
                     showUnitCompleteGate = false
                     currentScheduled = null
+                    if (!wasAlreadyGated) {
+                        container.soundEffectManager.playUnitComplete()
+                    }
                     return@runCatching null to true
                 }
 
@@ -688,9 +768,14 @@ class StudyViewModel(
                     !continueAfterUnitComplete &&
                     pinnedNow == null
                 ) {
+                    val wasAlreadyGated = showUnitCompleteGate
                     showUnitCompleteGate = true
                     showPastReviewCompleteGate = false
                     currentScheduled = null
+                    if (!wasAlreadyGated && hadUnfinishedActiveUnitInSession) {
+                        hadUnfinishedActiveUnitInSession = false
+                        container.soundEffectManager.playUnitComplete()
+                    }
                     return@runCatching null to true
                 }
 
@@ -794,10 +879,16 @@ class StudyViewModel(
     ) {
         answered = true
         isCorrect = correct
+        reinforcementCreated = false
         comboBeforeAnswer = comboStreak
         comboStreak = if (correct) comboStreak + 1 else 0
         feedbackReason = reason
         showLessonCard = true
+        if (correct) {
+            container.soundEffectManager.playCorrect(comboStreak)
+        } else {
+            container.soundEffectManager.playWrong()
+        }
         sessionIndex++
         recentCardIds.add(scheduled.card.id)
         if (scheduled.isFromPastReview) {
@@ -822,7 +913,12 @@ class StudyViewModel(
             val modeSnap = modeToken
             val qSnap = questionToken
             val deferred = container.appScope.async {
-                val generated = repo.recordStudyAnswer(scheduled, correct, userInput)
+                val generated = repo.recordStudyAnswer(
+                    scheduled,
+                    correct,
+                    userInput,
+                    backgroundScope = container.appScope
+                )
                 val readiness = repo.getUnitReadiness(subjectId, targetUnitId = targetUnitSnapshot)
                 generated to readiness
             }
@@ -865,6 +961,9 @@ class StudyViewModel(
                 offerAiRecheck = false
                 if (aiGrade.isCorrect) {
                     comboStreak = comboBeforeAnswer + 1
+                    if (wasWrong) {
+                        container.soundEffectManager.playCorrect(comboStreak)
+                    }
                     if (wasWrong && isPastUnitReviewMode && scheduled.card.unitId == focusUnitId) {
                         reviewRoundCorrectCount++
                     }
@@ -889,12 +988,24 @@ class StudyViewModel(
         pendingCommit = null
         if (pending != null) {
             container.appScope.launch {
-                repo.recordStudyAnswer(pending.scheduled, pending.isCorrect, pending.userInput)
+                repo.recordStudyAnswer(
+                    pending.scheduled,
+                    pending.isCorrect,
+                    pending.userInput,
+                    backgroundScope = container.appScope
+                )
             }
         }
         super.onCleared()
     }
 }
+
+private data class ExamCompletionOutcome(
+    val result: ExamSessionEntity,
+    val readiness: com.lvupme.app.data.repository.UnitReadiness,
+    val nextTargetId: Long?,
+    val finalWrongs: List<ExamWrongItemDto>
+)
 
 class ExamViewModel(
     private val container: AppContainer,
@@ -906,6 +1017,10 @@ class ExamViewModel(
     var targetUnitId by mutableStateOf(initialUnitId)
         private set
     var activeUnit by mutableStateOf<CurriculumUnitEntity?>(null)
+        private set
+    var unitReadiness by mutableStateOf(0f)
+        private set
+    var unitTotalCards by mutableIntStateOf(0)
         private set
     var allUnitsCompleted by mutableStateOf(false)
         private set
@@ -931,6 +1046,7 @@ class ExamViewModel(
     var correctCount by mutableIntStateOf(0)
         private set
     val wrongItems = mutableStateListOf<ExamWrongItemDto>()
+    private val ambiguousWrongQuestionNumbers = mutableSetOf<Int>()
     var finishedResult by mutableStateOf<ExamSessionEntity?>(null)
         private set
     var lastWrongItems by mutableStateOf<List<ExamWrongItemDto>>(emptyList())
@@ -942,11 +1058,34 @@ class ExamViewModel(
 
     private var activeChallengeUnitId: Long? = null
     private var unitInfoJob: Job? = null
+    private var loadExamJob: Job? = null
     private var observedInitialUnits = false
 
     init {
         refreshUnitInfo()
         observeCurriculumUnitChanges()
+    }
+
+    fun cancelPreExamLoading() {
+        if (activeExamType != null) return
+        loadExamJob?.cancel()
+        loadExamJob = null
+        isLoading = false
+        errorMsg = null
+    }
+
+    fun cancelActiveExam() {
+        if (isLoading) return
+        activeExamType = null
+        activeExamTitle = ""
+        questions = emptyList()
+        currentIndex = 0
+        shortInput = ""
+        correctCount = 0
+        wrongItems.clear()
+        ambiguousWrongQuestionNumbers.clear()
+        activeChallengeUnitId = null
+        errorMsg = null
     }
 
     private fun observeCurriculumUnitChanges() {
@@ -988,6 +1127,8 @@ class ExamViewModel(
         unitInfoJob = viewModelScope.launch {
             val readiness = repo.getUnitReadiness(subjectId, targetUnitId = requested)
             activeUnit = readiness.unit
+            unitReadiness = readiness.readiness
+            unitTotalCards = readiness.totalCards
             allUnitsCompleted = readiness.allUnitsCompleted
             isRetakeCompletedUnit = readiness.unit?.status == UnitStatus.COMPLETED
             if (requested != null && readiness.unit?.id != requested) {
@@ -1009,11 +1150,13 @@ class ExamViewModel(
         finishedResult = null
         lastWrongItems = emptyList()
         wrongItems.clear()
+        ambiguousWrongQuestionNumbers.clear()
         correctCount = 0
         currentIndex = 0
         shortInput = ""
         activeChallengeUnitId = null
-        viewModelScope.launch {
+        loadExamJob?.cancel()
+        loadExamJob = viewModelScope.launch {
             runCatching {
                 repo.ensureUnitPrefetched(subjectId, unit.id)
                 repo.buildUnitCheckpointQuestions(subjectId, unit.id)
@@ -1027,10 +1170,11 @@ class ExamViewModel(
                     } else {
                         "${unit.orderIndex}단원 체크포인트 시험"
                     }
-                    questions = qs
+                    questions = qs.shuffleMcChoices()
                 }
                 isLoading = false
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 errorMsg = e.message ?: "단원 시험 생성 실패"
                 isLoading = false
             }
@@ -1045,11 +1189,13 @@ class ExamViewModel(
         finishedResult = null
         lastWrongItems = emptyList()
         wrongItems.clear()
+        ambiguousWrongQuestionNumbers.clear()
         correctCount = 0
         currentIndex = 0
         shortInput = ""
         activeChallengeUnitId = null
-        viewModelScope.launch {
+        loadExamJob?.cancel()
+        loadExamJob = viewModelScope.launch {
             runCatching {
                 repo.generateMockExamQuestions(subjectId)
             }.onSuccess { (title, qs) ->
@@ -1058,10 +1204,11 @@ class ExamViewModel(
                 } else {
                     activeExamType = ExamType.MOCK_EXAM
                     activeExamTitle = title
-                    questions = qs
+                    questions = qs.shuffleMcChoices()
                 }
                 isLoading = false
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 errorMsg = e.message ?: "AI 모의시험 생성 실패"
                 isLoading = false
             }
@@ -1077,11 +1224,13 @@ class ExamViewModel(
         finishedResult = null
         lastWrongItems = emptyList()
         wrongItems.clear()
+        ambiguousWrongQuestionNumbers.clear()
         correctCount = 0
         currentIndex = 0
         shortInput = ""
         activeChallengeUnitId = resolvedUnitId
-        viewModelScope.launch {
+        loadExamJob?.cancel()
+        loadExamJob = viewModelScope.launch {
             runCatching {
                 repo.generateAdvancedChallengeQuestions(subjectId, resolvedUnitId, fullScope = fullScope)
             }.onSuccess { (title, qs) ->
@@ -1090,10 +1239,11 @@ class ExamViewModel(
                 } else {
                     activeExamType = ExamType.ADVANCED_CHALLENGE
                     activeExamTitle = title
-                    questions = qs
+                    questions = qs.shuffleMcChoices()
                 }
                 isLoading = false
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 errorMsg = e.message ?: "AI 심화 응용문제 생성 실패"
                 isLoading = false
             }
@@ -1102,17 +1252,25 @@ class ExamViewModel(
 
     fun submitExamAnswer(q: LevelTestQuestionDto, userAns: String) {
         if (isLoading || activeExamType == null || questions.isEmpty()) return
-        val ok = if (q.type == QuestionType.SHORT_ANSWER) {
-            AnswerGrader.gradeShortAnswer(userAns, q.answerText, q.acceptedAnswers).isCorrect
+        val ok: Boolean
+        var offerAiRecheck = false
+        if (q.type == QuestionType.SHORT_ANSWER) {
+            val local = AnswerGrader.gradeShortAnswer(userAns, q.answerText, q.acceptedAnswers)
+            ok = local.isCorrect
+            offerAiRecheck = !local.isCorrect && local.shouldOfferAiRecheck
         } else {
-            AnswerGrader.normalize(userAns) == AnswerGrader.normalize(q.answerText)
+            ok = AnswerGrader.normalize(userAns) == AnswerGrader.normalize(q.answerText)
         }
         if (ok) {
             correctCount++
         } else {
+            val qNum = currentIndex + 1
+            if (offerAiRecheck) {
+                ambiguousWrongQuestionNumbers.add(qNum)
+            }
             wrongItems.add(
                 ExamWrongItemDto(
-                    questionNumber = currentIndex + 1,
+                    questionNumber = qNum,
                     prompt = q.prompt,
                     userAnswer = userAns.trim(),
                     correctAnswer = q.answerText,
@@ -1135,19 +1293,26 @@ class ExamViewModel(
             }
             val wasRetake = type == ExamType.UNIT_CHECKPOINT && examUnit?.status == UnitStatus.COMPLETED
             val totalQs = questions.size
-            val finalCorrect = correctCount
+            val baseCorrect = correctCount
             val wrongCopy = wrongItems.toList()
+            val ambiguousCopy = ambiguousWrongQuestionNumbers.toSet()
             isLoading = true
             // Complete & persist exam on appScope so rotation/back never drops results or unit unlock
             container.appScope.launch {
                 val outcome = runCatching {
+                    val (extraCorrect, finalWrongs) = repo.recheckAmbiguousExamAnswers(
+                        subjectId = subjectId,
+                        wrongItems = wrongCopy,
+                        ambiguousQuestionNumbers = ambiguousCopy
+                    )
+                    val finalCorrect = (baseCorrect + extraCorrect).coerceAtMost(totalQs)
                     val result = repo.completeExam(
                         subjectId = subjectId,
                         unitId = unitId,
                         examType = type,
                         totalQuestions = totalQs,
                         correctCount = finalCorrect,
-                        wrongItems = wrongCopy
+                        wrongItems = finalWrongs
                     )
                     // If an active unit passed checkpoint, advance to the newly unlocked active unit (targetUnitId = null).
                     // If retaking a past completed unit or running advanced challenge, preserve current targetUnitId.
@@ -1157,25 +1322,30 @@ class ExamViewModel(
                         else -> targetUnitId
                     }
                     val readiness = repo.getUnitReadiness(subjectId, targetUnitId = nextTargetId)
-                    Triple(result, readiness, nextTargetId)
+                    ExamCompletionOutcome(result, readiness, nextTargetId, finalWrongs)
                 }
                 viewModelScope.launch {
-                    outcome.onSuccess { (result, readiness, nextTargetId) ->
+                    outcome.onSuccess { (result, readiness, nextTargetId, finalWrongs) ->
                         finishedResult = result
-                        lastWrongItems = wrongCopy
+                        lastWrongItems = finalWrongs
                         lastExamTitle = titleSnapshot
                         lastExamUnitId = unitId
                         lastExamWasRetake = wasRetake
                         activeExamType = null
                         questions = emptyList()
+                        ambiguousWrongQuestionNumbers.clear()
                         targetUnitId = nextTargetId
                         activeUnit = readiness.unit
+                        unitReadiness = readiness.readiness
+                        unitTotalCards = readiness.totalCards
                         allUnitsCompleted = readiness.allUnitsCompleted
                         isRetakeCompletedUnit = readiness.unit?.status == UnitStatus.COMPLETED
+                        container.soundEffectManager.playExamResult(result.passed)
                     }.onFailure { e ->
                         errorMsg = e.message ?: "시험 결과 저장 중 오류가 발생했습니다."
                         activeExamType = null
                         questions = emptyList()
+                        ambiguousWrongQuestionNumbers.clear()
                     }
                     isLoading = false
                 }

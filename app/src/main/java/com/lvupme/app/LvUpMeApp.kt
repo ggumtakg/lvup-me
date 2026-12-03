@@ -6,6 +6,7 @@ import com.lvupme.app.data.local.LvUpDatabase
 import com.lvupme.app.data.local.SettingsRepository
 import com.lvupme.app.data.remote.GeminiClient
 import com.lvupme.app.data.repository.LearningRepository
+import com.lvupme.app.domain.SoundEffectManager
 import com.lvupme.app.domain.TtsHelper
 import com.lvupme.app.notification.NotificationHelper
 import com.lvupme.app.worker.WorkScheduler
@@ -30,6 +31,7 @@ class AppContainer(app: Application) {
     )
     val backupManager: BackupManager = BackupManager(database, settingsRepository)
     val ttsHelper: TtsHelper by lazy { TtsHelper(app) }
+    val soundEffectManager: SoundEffectManager = SoundEffectManager(app, settingsRepository, appScope)
 }
 
 class LvUpMeApp : Application() {

@@ -130,7 +130,8 @@ class SrsScheduler {
 
     /**
      * Past curriculum review priority:
-     * More recent past units + higher error rate + overdue SRS cards get highest weight.
+     * Balances unit recency (with a 0.30 floor so Stage 1 units are never permanently forgotten at Stage 3+),
+     * error rate, weakness, and strong overdue SRS urgency.
      */
     fun computePastReviewPriority(
         card: LearningCardEntity,
@@ -139,23 +140,24 @@ class SrsScheduler {
         nowMillis: Long
     ): Double {
         val unitDistance = max(1, activeUnitOrder - card.unitOrderIndex)
-        val recencyWeight = exp(-0.33 * (unitDistance - 1))
+        val recencyWeight = max(0.30, exp(-0.18 * (unitDistance - 1)))
 
         val errorRate = if (state.totalAttempts == 0) 0.35
         else (state.wrongCount.toDouble() + 0.5) / (state.totalAttempts.toDouble() + 1.0)
         val errorWeight = 1.0 + (errorRate * 3.0) + (min(state.wrongCount, 6) * 0.45)
 
         val dueWeight = when {
-            state.nextReviewAt <= 0L -> 1.3
+            state.nextReviewAt <= 0L -> 1.4
             nowMillis >= state.nextReviewAt -> {
                 val overdueHours = (nowMillis - state.nextReviewAt) / 3_600_000.0
-                1.5 + min(overdueHours / 24.0, 2.0)
+                2.2 + min(overdueHours / 24.0, 3.0)
             }
-            else -> 0.55 // Cooldown discount if reviewed recently
+            else -> 0.45 // Cooldown discount if reviewed recently
         }
 
-        val weakBonus = if (state.isWeak) 1.5 else 1.0
-        return recencyWeight * errorWeight * dueWeight * weakBonus
+        val weakBonus = if (state.isWeak) 1.6 else 1.0
+        val overdueFloorBoost = if (state.nextReviewAt in 1..nowMillis) 1.5 else 0.0
+        return (recencyWeight * errorWeight * dueWeight * weakBonus) + overdueFloorBoost
     }
 
     private fun pickWeightedPastCard(
@@ -196,7 +198,12 @@ class SrsScheduler {
         if (uncovered.isEmpty()) {
             return pickCurrentUnitCard(unitCards, states, recentCardIds, nowMillis)
         }
-        return uncovered.maxWith(
+        val candidates = if (uncovered.size > 1) {
+            val excludeCount = min(uncovered.size - 1, 4)
+            val recentSet = recentCardIds.takeLast(excludeCount).toSet()
+            uncovered.filterNot { it.id in recentSet }.ifEmpty { uncovered }
+        } else uncovered
+        return candidates.maxWith(
             compareBy<LearningCardEntity> { card ->
                 val st = states[card.id] ?: defaultReviewState(card)
                 var score = 0.0
@@ -272,10 +279,11 @@ class SrsScheduler {
                 val isOnCooldown = st.nextReviewAt > nowMillis
 
                 var score = 1.0
+                val needsUnitMastery = st.masteryLevel < 2 || st.isWeak
                 when {
                     isUnseen -> {
                         // Strongly prioritize unseen new cards & fresh AI reinforcement cards
-                        score += 5.5
+                        score += 6.0
                         if (card.isAiReinforced) score += 1.5
                     }
                     isDue -> {
@@ -283,13 +291,18 @@ class SrsScheduler {
                         if (st.isWeak) score += 2.5
                     }
                     isOnCooldown -> {
-                        // Cards answered recently get cooldown discount so they don't starve unseen/due cards
-                        score += if (st.isWeak) 1.5 else 0.0
+                        // Cards still needing mastery (<2 or weak) outrank already-mastered cooldown cards
+                        score += when {
+                            st.isWeak -> 2.4
+                            st.masteryLevel < 2 -> 1.8
+                            else -> 0.0
+                        }
                     }
                     else -> {
                         if (st.isWeak) score += 3.0
                     }
                 }
+                if (needsUnitMastery && !isUnseen) score += 1.2
                 score += (3 - min(st.masteryLevel, 3)) * 0.6
                 score += min(st.wrongCount, 5) * 0.35
                 score
@@ -304,8 +317,9 @@ class SrsScheduler {
 
     /**
      * Maintains target MC:ShortAnswer ratio (default 70:30) while promoting familiar cards from MC to SA.
+     * Never forces a cold Short-Answer on a brand-new unseen card (totalAttempts == 0 && masteryLevel == 0).
      */
-    private fun pickQuestionType(
+    fun pickQuestionType(
         cardQuestions: List<QuizQuestionEntity>,
         state: ReviewStateEntity,
         settings: AppSettings,
@@ -316,6 +330,11 @@ class SrsScheduler {
 
         if (saQuestions.isEmpty()) return mcQuestions.first()
         if (mcQuestions.isEmpty()) return saQuestions.first()
+
+        // Always introduce a completely unseen card via Multiple Choice first
+        if (state.totalAttempts == 0 && state.masteryLevel == 0) {
+            return mcQuestions.last()
+        }
 
         // Start cleanly with Multiple Choice when there is no recent history yet
         if (recentQuestionTypes.isEmpty()) {
@@ -331,7 +350,7 @@ class SrsScheduler {
 
         return if (cardReadyForSa && needsSaToKeepRatio) {
             saQuestions.last()
-        } else if (!cardReadyForSa && window.size >= 3 && currentSaRatio < targetSaRatio * 0.5) {
+        } else if (!cardReadyForSa && state.totalAttempts >= 1 && window.size >= 3 && currentSaRatio < targetSaRatio * 0.5) {
             saQuestions.first()
         } else {
             mcQuestions.last()

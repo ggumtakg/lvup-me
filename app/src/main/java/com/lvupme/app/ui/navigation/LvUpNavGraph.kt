@@ -51,7 +51,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val ONBOARDING_CHAT = "onboarding_chat"
     const val LEVEL_TEST = "level_test/{proposalJson}"
-    const val STUDY = "study/{subjectId}?cardId={cardId}&unitId={unitId}"
+    const val STUDY = "study/{subjectId}?cardId={cardId}&unitId={unitId}&extraPractice={extraPractice}"
     const val EXAM = "exam/{subjectId}?unitId={unitId}"
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -73,8 +73,8 @@ object Routes {
         }.getOrNull()
     }
 
-    fun study(subjectId: Long, cardId: Long = -1L, unitId: Long = -1L) =
-        "study/$subjectId?cardId=$cardId&unitId=$unitId"
+    fun study(subjectId: Long, cardId: Long = -1L, unitId: Long = -1L, extraPractice: Boolean = false) =
+        "study/$subjectId?cardId=$cardId&unitId=$unitId&extraPractice=$extraPractice"
 
     fun exam(subjectId: Long, unitId: Long = -1L) =
         "exam/$subjectId?unitId=$unitId"
@@ -96,6 +96,7 @@ fun LvUpNavGraph(
     LaunchedEffect(deepLinkSubjectId, deepLinkCardId) {
         if (deepLinkSubjectId != null && deepLinkSubjectId > 0L) {
             navController.navigate(Routes.study(deepLinkSubjectId, deepLinkCardId ?: -1L)) {
+                popUpTo(Routes.HOME) { inclusive = false }
                 launchSingleTop = true
             }
             onDeepLinkConsumed()
@@ -191,6 +192,9 @@ fun LvUpNavGraph(
                     container = container,
                     onPracticeWeakCard = { subjectId, cardId ->
                         navController.navigate(Routes.study(subjectId, cardId))
+                    },
+                    onOpenStudy = { subjectId ->
+                        navController.navigate(Routes.study(subjectId))
                     }
                 )
             }
@@ -201,6 +205,11 @@ fun LvUpNavGraph(
                 OnboardingChatScreen(
                     container = container,
                     onBack = { navController.popBackStack() },
+                    onOpenSettings = {
+                        navController.navigate(Routes.SETTINGS) {
+                            launchSingleTop = true
+                        }
+                    },
                     onProceedToLevelTest = { proposal ->
                         navController.navigate(Routes.levelTest(proposal))
                     }
@@ -231,17 +240,20 @@ fun LvUpNavGraph(
                 arguments = listOf(
                     navArgument("subjectId") { type = NavType.LongType },
                     navArgument("cardId") { type = NavType.LongType; defaultValue = -1L },
-                    navArgument("unitId") { type = NavType.LongType; defaultValue = -1L }
+                    navArgument("unitId") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("extraPractice") { type = NavType.BoolType; defaultValue = false }
                 )
             ) { entry ->
                 val subjectId = entry.arguments?.getLong("subjectId") ?: return@composable
                 val cardId = entry.arguments?.getLong("cardId")?.takeIf { it > 0L }
                 val unitId = entry.arguments?.getLong("unitId")?.takeIf { it > 0L }
+                val extraPractice = entry.arguments?.getBoolean("extraPractice") ?: false
                 StudyScreen(
                     container = container,
                     subjectId = subjectId,
                     initialPinnedCardId = cardId,
                     initialFocusUnitId = unitId,
+                    initialExtraPractice = extraPractice,
                     onBack = { navController.popBackStack() },
                     onOpenExam = { id, targetUnitId ->
                         navController.navigate(Routes.exam(id, unitId = targetUnitId ?: -1L))
@@ -262,8 +274,10 @@ fun LvUpNavGraph(
                     subjectId = subjectId,
                     initialUnitId = unitId,
                     onBack = { navController.popBackStack() },
-                    onGoStudy = { id, targetUnitId ->
-                        navController.navigate(Routes.study(id, unitId = targetUnitId ?: -1L)) {
+                    onGoStudy = { id, targetUnitId, extraPractice ->
+                        navController.navigate(
+                            Routes.study(id, unitId = targetUnitId ?: -1L, extraPractice = extraPractice)
+                        ) {
                             popUpTo(Routes.HOME) { inclusive = false }
                         }
                     }

@@ -1,5 +1,6 @@
 package com.lvupme.app.ui.exam
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,15 +17,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -47,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -70,6 +77,9 @@ import com.lvupme.app.ui.theme.TactileStyle
 import com.lvupme.app.ui.theme.game
 import com.lvupme.app.ui.viewmodel.ExamViewModel
 import com.lvupme.app.ui.viewmodel.lvUpViewModelFactory
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,7 +88,7 @@ fun ExamScreen(
     subjectId: Long,
     initialUnitId: Long? = null,
     onBack: () -> Unit,
-    onGoStudy: (subjectId: Long, unitId: Long?) -> Unit
+    onGoStudy: (subjectId: Long, unitId: Long?, extraPractice: Boolean) -> Unit
 ) {
     val vm: ExamViewModel = viewModel(
         key = "exam_${subjectId}_${initialUnitId ?: 0L}",
@@ -95,6 +105,28 @@ fun ExamScreen(
     var showUnitsSheet by remember { mutableStateOf(false) }
     var showExpansionDialog by rememberSaveable { mutableStateOf(false) }
     var wrongSheetData by remember { mutableStateOf<Pair<String, List<ExamWrongItemDto>>?>(null) }
+    var showExitExamDialog by remember { mutableStateOf(false) }
+    val dateFormatter = remember { SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()) }
+    val unitMap = remember(unitProgressList) {
+        unitProgressList.orEmpty().associate { it.unit.id to it.unit }
+    }
+
+    val isGradingFinal = vm.isLoading && vm.activeExamType != null
+    val handleBackPress: () -> Unit = {
+        when {
+            isGradingFinal -> Unit // Do not interrupt in-flight exam grading/saving
+            vm.isLoading && vm.activeExamType == null -> {
+                vm.cancelPreExamLoading()
+                onBack()
+            }
+            vm.activeExamType != null && vm.questions.isNotEmpty() -> showExitExamDialog = true
+            else -> onBack()
+        }
+    }
+
+    BackHandler(enabled = vm.isLoading || (vm.activeExamType != null && vm.questions.isNotEmpty())) {
+        handleBackPress()
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -115,7 +147,7 @@ fun ExamScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = handleBackPress, enabled = !isGradingFinal) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
                     }
                 }
@@ -177,11 +209,36 @@ fun ExamScreen(
 
                     GamifiedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(18.dp)) {
-                            GamePillBadge(
-                                text = if (q.type == QuestionType.SHORT_ANSWER) "주관식 (최대 ${maxWords}단어)" else "객관식",
-                                containerColor = if (q.type == QuestionType.SHORT_ANSWER) g.violetSoft else g.skySoft,
-                                contentColor = if (q.type == QuestionType.SHORT_ANSWER) g.violet else g.sky
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GamePillBadge(
+                                    text = if (q.type == QuestionType.SHORT_ANSWER) "주관식 (최대 ${maxWords}단어)" else "객관식",
+                                    containerColor = if (q.type == QuestionType.SHORT_ANSWER) g.violetSoft else g.skySoft,
+                                    contentColor = if (q.type == QuestionType.SHORT_ANSWER) g.violet else g.sky
+                                )
+                                if (subject?.ttsEnabled == true && q.prompt.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            container.ttsHelper.speak(
+                                                q.prompt,
+                                                subject?.ttsLocale ?: "en-US",
+                                                settings.ttsSpeechRate
+                                            )
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.VolumeUp,
+                                            contentDescription = "문제 듣기",
+                                            tint = g.sky,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Spacer(Modifier.height(10.dp))
                             Text(q.prompt, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         }
@@ -210,7 +267,15 @@ fun ExamScreen(
                                     supportingText = { Text("$words / $maxWords 단어") },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            if (vm.shortInput.isNotBlank() && words <= maxWords) {
+                                                vm.submitExamAnswer(q, vm.shortInput)
+                                            }
+                                        }
+                                    )
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 TactileButton(
@@ -337,7 +402,8 @@ fun ExamScreen(
                                         val keepCompletedUnit = vm.lastExamWasRetake ||
                                             (res.examType == ExamType.ADVANCED_CHALLENGE && vm.isRetakeCompletedUnit)
                                         val targetUnitForStudy = if (keepCompletedUnit) vm.activeUnit?.id else null
-                                        onGoStudy(subjectId, targetUnitForStudy)
+                                        val extraPractice = !res.passed && !keepCompletedUnit
+                                        onGoStudy(subjectId, targetUnitForStudy, extraPractice)
                                     },
                                     style = if (res.passed) TactileStyle.EMERALD else TactileStyle.SKY,
                                     modifier = Modifier.fillMaxWidth()
@@ -411,6 +477,28 @@ fun ExamScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (vm.unitTotalCards > 0) {
+                                Spacer(Modifier.height(8.dp))
+                                val readinessPct = (vm.unitReadiness * 100).toInt()
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    GamePillBadge(
+                                        text = "숙달도 ${readinessPct}%",
+                                        containerColor = if (vm.unitReadiness >= 0.75f) g.emeraldSoft else g.goldSoft,
+                                        contentColor = if (vm.unitReadiness >= 0.75f) g.emerald else g.gold
+                                    )
+                                    if (!vm.isRetakeCompletedUnit && vm.unitReadiness < 0.75f) {
+                                        Text(
+                                            text = "학습 75% 이상 후 응시 추천",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = g.gold,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
                             Spacer(Modifier.height(14.dp))
                             TactileButton(
                                 onClick = { vm.startCheckpointExam() },
@@ -546,9 +634,18 @@ fun ExamScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(label, fontWeight = FontWeight.ExtraBold)
+                                        val examUnit = exam.unitId?.let { unitMap[it] }
+                                        val titleLine = if (examUnit != null) {
+                                            "$label · ${examUnit.orderIndex}단원"
+                                        } else label
                                         Text(
-                                            "${exam.correctCount}/${exam.totalQuestions} 문항 (${exam.scorePercent}%)",
+                                            titleLine,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            "${exam.correctCount}/${exam.totalQuestions} 문항 (${exam.scorePercent}%) · ${dateFormatter.format(Date(exam.takenAt))}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -598,7 +695,7 @@ fun ExamScreen(
             focusedBadgeLabel = "선택됨",
             onDismiss = { showUnitsSheet = false },
             onStudyUnit = { unitId, isPastCompleted ->
-                onGoStudy(subjectId, if (isPastCompleted) unitId else null)
+                onGoStudy(subjectId, if (isPastCompleted) unitId else null, false)
             },
             onExamUnit = { unitId ->
                 vm.selectExamUnit(unitId)
@@ -628,9 +725,32 @@ fun ExamScreen(
                 },
                 onExpandedAndStart = {
                     showExpansionDialog = false
-                    onGoStudy(subjectId, null)
+                    onGoStudy(subjectId, null, false)
                 }
             )
         }
+    }
+
+    if (showExitExamDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitExamDialog = false },
+            title = { Text("진행 중인 시험을 종료할까요?", fontWeight = FontWeight.ExtraBold) },
+            text = { Text("지금 나가면 현재까지 입력한 시험 답안은 저장되지 않습니다.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExitExamDialog = false
+                        vm.cancelActiveExam()
+                    }
+                ) {
+                    Text("시험 종료", color = g.coral, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitExamDialog = false }) {
+                    Text("계속 풀기", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }

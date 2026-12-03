@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -32,6 +33,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -226,7 +228,18 @@ fun CurriculumUnitsBottomSheet(
                 }
 
                 else -> {
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(units, currentFocusUnitId) {
+                        val targetIdx = when {
+                            currentFocusUnitId != null -> units.indexOfFirst { it.unit.id == currentFocusUnitId }
+                            else -> units.indexOfFirst { it.unit.status == UnitStatus.ACTIVE }
+                        }
+                        if (targetIdx > 1) {
+                            listState.scrollToItem((targetIdx - 1).coerceAtLeast(0))
+                        }
+                    }
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false),

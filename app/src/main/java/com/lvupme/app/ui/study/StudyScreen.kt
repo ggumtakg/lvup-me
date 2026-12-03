@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -54,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,13 +89,20 @@ fun StudyScreen(
     subjectId: Long,
     initialPinnedCardId: Long? = null,
     initialFocusUnitId: Long? = null,
+    initialExtraPractice: Boolean = false,
     onBack: () -> Unit,
     onOpenExam: (subjectId: Long, unitId: Long?) -> Unit
 ) {
     val vm: StudyViewModel = viewModel(
         key = "study_$subjectId",
         factory = lvUpViewModelFactory {
-            StudyViewModel(container, subjectId, initialPinnedCardId, initialFocusUnitId)
+            StudyViewModel(
+                container = container,
+                subjectId = subjectId,
+                initialPinnedCardId = initialPinnedCardId,
+                initialFocusUnitId = initialFocusUnitId,
+                initialContinueAfterComplete = initialExtraPractice
+            )
         }
     )
     val g = MaterialTheme.game
@@ -124,6 +135,12 @@ fun StudyScreen(
     LaunchedEffect(initialFocusUnitId) {
         if (initialPinnedCardId == null) {
             vm.applyFocusUnitArg(initialFocusUnitId)
+        }
+    }
+
+    LaunchedEffect(initialExtraPractice) {
+        if (initialExtraPractice) {
+            vm.applyExtraPracticeArg(true)
         }
     }
 
@@ -210,11 +227,18 @@ fun StudyScreen(
                     ) {
                         Icon(Icons.Default.Quiz, contentDescription = "시험", tint = g.sky)
                     }
+                    val canSkip = !vm.answered && vm.currentScheduled != null && !vm.isLoading
                     IconButton(
-                        onClick = { vm.loadNextQuestion(prefetchIfMissing = true) },
+                        onClick = {
+                            if (canSkip) vm.skipCurrentCard()
+                            else vm.loadNextQuestion(prefetchIfMissing = true)
+                        },
                         enabled = !vm.isAiRechecking
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "새로고침")
+                        Icon(
+                            imageVector = if (canSkip) Icons.Default.SkipNext else Icons.Default.Refresh,
+                            contentDescription = if (canSkip) "다른 문제로 건너뛰기" else "새로고침"
+                        )
                     }
                 }
             )
@@ -342,6 +366,38 @@ fun StudyScreen(
                                 color = if (isFull) g.gold else g.sky
                             )
                         }
+                    }
+                }
+            }
+
+            if (vm.backgroundReinforcementNotice) {
+                GamifiedCard(
+                    containerColor = g.violetSoft,
+                    borderColor = g.violet,
+                    lipColor = g.violetLip,
+                    onClick = { vm.dismissBackgroundReinforcementNotice() }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "✨ 직전 취약 개념의 AI 보강 카드가 생성되어 학습 목록에 추가됐어요!",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = g.violet,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "확인",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = g.violet
+                        )
                     }
                 }
             }
@@ -749,7 +805,7 @@ fun StudyScreen(
                         }
                     }
 
-                    if (vm.showLessonCard) {
+                    val lessonCardContent: @Composable () -> Unit = {
                         GamifiedCard(
                             modifier = Modifier.fillMaxWidth(),
                             containerColor = g.subtleSurface,
@@ -795,6 +851,11 @@ fun StudyScreen(
                                 }
                             }
                         }
+                    }
+
+                    // Show preview above choices only when manually toggled before answering
+                    if (vm.showLessonCard && !vm.answered) {
+                        lessonCardContent()
                     }
 
                     if (q.type == QuestionType.MULTIPLE_CHOICE && vm.shuffledChoices.isNotEmpty()) {
@@ -843,7 +904,15 @@ fun StudyScreen(
                                     placeholder = { Text("핵심 단어나 표현을 입력하세요") },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(14.dp),
-                                    singleLine = true
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = {
+                                            if (vm.shortInput.isNotBlank() && wordCount <= maxWords) {
+                                                vm.submitShortAnswer()
+                                            }
+                                        }
+                                    )
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 TactileButton(
@@ -929,6 +998,11 @@ fun StudyScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(nextBtnLabel, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        }
+
+                        // Keep detailed concept explanation below the primary CTA so advancing never requires scrolling
+                        if (vm.showLessonCard) {
+                            lessonCardContent()
                         }
                     }
 

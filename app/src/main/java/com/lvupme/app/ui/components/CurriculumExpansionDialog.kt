@@ -26,9 +26,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +67,22 @@ fun CurriculumExpansionDialog(
     val uiState by remember(subjectId) {
         repo.observeCurriculumExpansionState(subjectId)
     }.collectAsState(initial = CurriculumExpansionUiState.Idle)
+    var playedSuccessSound by rememberSaveable(subjectId) { mutableStateOf(false) }
+
+    LaunchedEffect(uiState) {
+        when (uiState) {
+            is CurriculumExpansionUiState.Success -> {
+                if (!playedSuccessSound) {
+                    playedSuccessSound = true
+                    container.soundEffectManager.playExamResult(passed = true)
+                }
+            }
+            is CurriculumExpansionUiState.Loading, is CurriculumExpansionUiState.Idle -> {
+                playedSuccessSound = false
+            }
+            else -> Unit
+        }
+    }
 
     val isExpanding = uiState is CurriculumExpansionUiState.Loading
 
