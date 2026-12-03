@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +47,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +62,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lvupme.app.AppContainer
 import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.QuestionType
+import com.lvupme.app.data.local.UnitStatus
 import com.lvupme.app.domain.AnswerGrader
+import com.lvupme.app.ui.components.CurriculumExpansionDialog
 import com.lvupme.app.ui.components.CurriculumUnitsBottomSheet
 import com.lvupme.app.ui.components.UnitTheoryBottomSheet
 import com.lvupme.app.ui.theme.ChoiceTileCard
@@ -99,10 +103,18 @@ fun StudyScreen(
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
 
     var showUnitsSheet by remember { mutableStateOf(false) }
+    var showExpansionDialog by rememberSaveable { mutableStateOf(false) }
 
     val openExamSafely: (Long?) -> Unit = { targetUnitId ->
         vm.flushPendingCommit()
         onOpenExam(subjectId, targetUnitId)
+    }
+
+    val openExpansionSafely: () -> Unit = {
+        if (!vm.isAiRechecking) {
+            vm.flushPendingCommit()
+            showExpansionDialog = true
+        }
     }
 
     LaunchedEffect(initialPinnedCardId) {
@@ -257,26 +269,47 @@ fun StudyScreen(
                         lipColor = g.emeraldLip,
                         onClick = if (!vm.isAiRechecking) ({ showUnitsSheet = true }) else null
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                "🎉 모든 단원 완료! 전 단원 균형 복습 중",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = g.emerald,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                "단원 선택 →",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = g.emerald
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "🎉 모든 단원 완료! 전 단원 균형 복습 중",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = g.emerald,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "단원 선택 →",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = g.emerald
+                                )
+                            }
+                            TactileButton(
+                                onClick = openExpansionSafely,
+                                enabled = !vm.isAiRechecking,
+                                style = TactileStyle.GOLD,
+                                height = 42.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "다음 단계 커리큘럼 확장하기",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -936,10 +969,30 @@ fun StudyScreen(
             onTheoryUnit = { unitId ->
                 vm.openUnitTheory(unitId)
             },
+            onExpandCurriculum = openExpansionSafely,
             onReturnToActiveProgress = if (vm.isPastUnitReviewMode) {
                 { vm.switchToUnit(null) }
             } else null
         )
+    }
+
+    if (showExpansionDialog) {
+        val currentSubject = subject
+        val completedCount = unitProgressList?.count { it.unit.status == UnitStatus.COMPLETED } ?: 0
+        if (currentSubject != null) {
+            CurriculumExpansionDialog(
+                container = container,
+                subjectId = currentSubject.id,
+                subjectName = currentSubject.name,
+                currentLevel = currentSubject.userLevel,
+                completedUnitsCount = completedCount,
+                onDismiss = { _ -> showExpansionDialog = false },
+                onExpandedAndStart = {
+                    showExpansionDialog = false
+                    vm.switchToUnit(null)
+                }
+            )
+        }
     }
 
     if (vm.showTheorySheet) {

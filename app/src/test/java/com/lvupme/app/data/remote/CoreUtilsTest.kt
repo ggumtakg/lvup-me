@@ -71,4 +71,24 @@ class CoreUtilsTest {
         assertEquals("[]", parsed.wrongItemsJson)
         assertEquals("ADVANCED_CHALLENGE", ExamType.ADVANCED_CHALLENGE)
     }
+
+    @Test
+    fun curriculumExpansionDtoDeserializesCleanly() {
+        val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
+        val payload = """
+            {
+              "nextLevel": "중급",
+              "summaryMessage": "초중급을 모두 마쳤습니다! 이제 실전 협상과 발표 표현으로 넘어가요.",
+              "units": [
+                { "orderIndex": 7, "title": "실전 비즈니스 협상 표현", "description": "조건 제시와 양보 표현" },
+                { "orderIndex": 8, "title": "데이터 기반 프레젠테이션", "description": "지표 요약과 추이 설명" }
+              ]
+            }
+        """.trimIndent()
+        val dto = json.decodeFromString<CurriculumExpansionDto>(payload)
+        assertEquals("중급", dto.nextLevel)
+        assertEquals(2, dto.units.size)
+        assertEquals(7, dto.units.first().orderIndex)
+        assertEquals("실전 비즈니스 협상 표현", dto.units.first().title)
+    }
 }

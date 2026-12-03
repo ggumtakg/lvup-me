@@ -365,6 +365,43 @@ class GeminiClient(
         )
     }
 
+    suspend fun generateNextStageCurriculum(
+        subject: String,
+        subTopic: String,
+        goalSummary: String,
+        currentLevel: String,
+        completedUnitTitles: List<String>,
+        weakTopics: List<String>,
+        startOrderIndex: Int,
+        unitCount: Int = 5
+    ): CurriculumExpansionDto {
+        val completedText = completedUnitTitles.joinToString("\n") { "- $it" }.ifBlank { "없음" }
+        val weakText = weakTopics.take(10).joinToString(", ").ifBlank { "없음" }
+        val system = """
+            당신은 '$subject - $subTopic' 전문 AI 커리큘럼 설계자입니다.
+            사용자가 현재 수준('$currentLevel')의 모든 단원을 성공적으로 완료했습니다!
+            이제 이전 단원들과 절대 중복되지 않는 **다음 상위 단계의 심화 커리큘럼 ${unitCount}~${unitCount + 1}개 단원**을 이어서 설계하세요.
+            규칙:
+            1. nextLevel은 현재 수준('$currentLevel')보다 자연스럽게 한 단계 높은 수준명을 제시하세요(예: 입문→초급→초중급→중급→중상급→고급→마스터→실무 심화). 이미 고급/마스터라면 '마스터 심화' 또는 '실무 마스터'처럼 한 단계 더 발전된 명칭을 사용하세요.
+            2. orderIndex는 반드시 ${startOrderIndex}부터 1씩 증가시켜 부여하세요.
+            3. 이미 완료한 단원 주제와 겹치지 않는 새로운 심화·실전·확장 주제를 다루되, 취약 개념이 있다면 초반 단원에 자연스럽게 보강 관점을 녹여주세요.
+            4. summaryMessage는 레벨업을 축하하고 새 단계에서 무엇을 배우게 될지 1~2문장으로 격려하세요.
+            JSON 스키마:
+            {
+              "nextLevel": "중급",
+              "summaryMessage": "축하와 다음 단계 학습 방향 안내 1~2문장",
+              "units": [
+                { "orderIndex": $startOrderIndex, "title": "새 단원 제목", "description": "이 단원에서 익힐 핵심 내용 한 줄" }
+              ]
+            }
+        """.trimIndent()
+        return requestJson(
+            systemPrompt = system,
+            userPrompt = "과목: $subject ($subTopic)\n학습 목표: $goalSummary\n현재 수준: $currentLevel\n완료한 기존 단원:\n$completedText\n취약 개념: $weakText",
+            temperature = 0.5
+        )
+    }
+
     suspend fun generateUnitContentBatch(
         subject: String,
         subTopic: String,
@@ -575,7 +612,7 @@ class GeminiClient(
     ): ExamFeedbackDto {
         val system = """
             시험 결과를 분석해 간결한 한국어 피드백을 JSON으로 반환하세요.
-            nextActionTip은 반드시 이 앱에 실제로 존재하는 기능(단원 이론 공부, 단원 학습, 과거 단원 복습, 단원 체크포인트 시험, AI 종합 모의시험, AI 심화 응용문제 풀이) 중 가장 적합한 다음 행동을 1줄로 추천하세요.
+            nextActionTip은 반드시 이 앱에 실제로 존재하는 기능(단원 이론 공부, 단원 학습, 과거 단원 복습, 단원 체크포인트 시험, AI 종합 모의시험, AI 심화 응용문제 풀이, 다음 단계 커리큘럼 확장) 중 가장 적합한 다음 행동을 1줄로 추천하세요.
             JSON 스키마:
             {
               "summary": "전반적 성취 요약 (2문장)",

@@ -417,7 +417,12 @@ class StudyViewModel(
 
                 if (!isPastUnitReviewMode && !isLoading) {
                     val activeUnitChanged = latestActive != null && latestActive.id != activeUnit?.id
-                    if (activeUnitChanged || completionChanged) {
+                    val activeUnitJustPrefetched = latestActive != null &&
+                        latestActive.id == activeUnit?.id &&
+                        latestActive.isPrefetched &&
+                        unitTotalCards == 0 &&
+                        !answered
+                    if (activeUnitChanged || completionChanged || activeUnitJustPrefetched) {
                         modeToken++
                         continueAfterUnitComplete = false
                         showUnitCompleteGate = false
@@ -657,6 +662,14 @@ class StudyViewModel(
                 applyReadiness(readiness)
 
                 val pinnedNow = nextPinnedCardId
+
+                // Self-recover if active unit has 0 cards (e.g., transient prefetch failure during expansion)
+                if (!isPastUnitReviewMode && !allUnitsCompleted && unitTotalCards == 0 && pinnedNow == null) {
+                    runCatching { repo.ensureActiveUnitPrefetched(subjectId) }
+                    readiness = repo.getUnitReadiness(subjectId, targetUnitId = targetUnit)
+                    applyReadiness(readiness)
+                }
+
                 val roundTarget = effectiveReviewRoundTotal
 
                 // Gate 1: Focused past-unit review round completed (snapshot target prevents mid-round shift)
@@ -929,9 +942,35 @@ class ExamViewModel(
 
     private var activeChallengeUnitId: Long? = null
     private var unitInfoJob: Job? = null
+    private var observedInitialUnits = false
 
     init {
         refreshUnitInfo()
+        observeCurriculumUnitChanges()
+    }
+
+    private fun observeCurriculumUnitChanges() {
+        viewModelScope.launch {
+            repo.observeUnits(subjectId).collect { units ->
+                if (units.isEmpty()) return@collect
+                if (!observedInitialUnits) {
+                    observedInitialUnits = true
+                    return@collect
+                }
+                if (activeExamType == null && !isLoading) {
+                    val allDone = units.all { it.status == UnitStatus.COMPLETED }
+                    val latestActive = units.firstOrNull { it.status == UnitStatus.ACTIVE }
+                    if (allDone != allUnitsCompleted || (targetUnitId == null && latestActive?.id != activeUnit?.id)) {
+                        if (!allDone && allUnitsCompleted) {
+                            // Curriculum expanded to next stage while ExamScreen was active/rotated
+                            targetUnitId = null
+                            finishedResult = null
+                        }
+                        refreshUnitInfo()
+                    }
+                }
+            }
+        }
     }
 
     fun selectExamUnit(unitId: Long?) {

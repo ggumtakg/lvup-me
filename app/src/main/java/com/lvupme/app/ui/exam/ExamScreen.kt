@@ -40,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +55,9 @@ import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.ExamType
 import com.lvupme.app.data.local.ExamWrongItemDto
 import com.lvupme.app.data.local.QuestionType
+import com.lvupme.app.data.local.UnitStatus
 import com.lvupme.app.domain.AnswerGrader
+import com.lvupme.app.ui.components.CurriculumExpansionDialog
 import com.lvupme.app.ui.components.CurriculumUnitsBottomSheet
 import com.lvupme.app.ui.components.ExamWrongAnswersBottomSheet
 import com.lvupme.app.ui.theme.ChoiceTileCard
@@ -90,6 +93,7 @@ fun ExamScreen(
     val pastExams by container.learningRepository.observeExams(subjectId).collectAsState(initial = emptyList())
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
     var showUnitsSheet by remember { mutableStateOf(false) }
+    var showExpansionDialog by rememberSaveable { mutableStateOf(false) }
     var wrongSheetData by remember { mutableStateOf<Pair<String, List<ExamWrongItemDto>>?>(null) }
 
     Scaffold(
@@ -284,6 +288,25 @@ fun ExamScreen(
                                         Text(
                                             "틀린 문제 확인하기 (${resultWrongs.size}문제)",
                                             fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+
+                                if (res.passed && vm.allUnitsCompleted) {
+                                    Spacer(Modifier.height(10.dp))
+                                    TactileButton(
+                                        onClick = { showExpansionDialog = true },
+                                        style = TactileStyle.VIOLET,
+                                        height = 46.dp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "다음 단계 커리큘럼 확장하기",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -580,9 +603,34 @@ fun ExamScreen(
             onExamUnit = { unitId ->
                 vm.selectExamUnit(unitId)
             },
+            onExpandCurriculum = { showExpansionDialog = true },
             onReturnToActiveProgress = if (vm.isRetakeCompletedUnit && !vm.allUnitsCompleted) {
                 { vm.selectExamUnit(null) }
             } else null
         )
+    }
+
+    if (showExpansionDialog) {
+        val currentSubject = subject
+        val completedCount = unitProgressList?.count { it.unit.status == UnitStatus.COMPLETED } ?: 0
+        if (currentSubject != null) {
+            CurriculumExpansionDialog(
+                container = container,
+                subjectId = currentSubject.id,
+                subjectName = currentSubject.name,
+                currentLevel = currentSubject.userLevel,
+                completedUnitsCount = completedCount,
+                onDismiss = { didExpand ->
+                    showExpansionDialog = false
+                    if (didExpand) {
+                        vm.selectExamUnit(null)
+                    }
+                },
+                onExpandedAndStart = {
+                    showExpansionDialog = false
+                    onGoStudy(subjectId, null)
+                }
+            )
+        }
     }
 }

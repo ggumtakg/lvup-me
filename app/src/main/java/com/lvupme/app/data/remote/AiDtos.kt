@@ -38,9 +38,9 @@ data class LevelTestDto(
 
 @Serializable
 data class CurriculumUnitDraftDto(
-    val orderIndex: Int,
-    val title: String,
-    val description: String
+    val orderIndex: Int = 0,
+    val title: String = "",
+    val description: String = ""
 )
 
 @Serializable
@@ -104,4 +104,11 @@ data class ExamFeedbackDto(
     val summary: String,
     val weakTopics: List<String> = emptyList(),
     val nextActionTip: String = ""
+)
+
+@Serializable
+data class CurriculumExpansionDto(
+    val nextLevel: String = "",
+    val summaryMessage: String = "",
+    val units: List<CurriculumUnitDraftDto> = emptyList()
 )

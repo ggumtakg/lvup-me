@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -57,6 +58,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lvupme.app.AppContainer
 import com.lvupme.app.data.local.AppSettings
@@ -73,6 +76,7 @@ import com.lvupme.app.data.local.SubjectEntity
 import com.lvupme.app.data.local.UnitStatus
 import com.lvupme.app.data.repository.SubjectDashboardItem
 import com.lvupme.app.notification.NotificationHelper
+import com.lvupme.app.ui.components.CurriculumExpansionDialog
 import com.lvupme.app.ui.components.CurriculumUnitsBottomSheet
 import com.lvupme.app.ui.components.UnitTheoryBottomSheet
 import com.lvupme.app.ui.theme.ChunkyProgressBar
@@ -111,6 +115,7 @@ fun HomeScreen(
 
     var deleteTarget by remember { mutableStateOf<SubjectEntity?>(null) }
     var unitSheetSubject by remember { mutableStateOf<SubjectEntity?>(null) }
+    var expandTargetSubjectId by rememberSaveable { mutableStateOf<Long?>(null) }
     var theoryTarget by remember { mutableStateOf<Pair<SubjectEntity, Long?>?>(null) }
     var theoryRetryKey by remember { mutableIntStateOf(0) }
     var theoryUnit by remember { mutableStateOf<CurriculumUnitEntity?>(null) }
@@ -379,6 +384,7 @@ fun HomeScreen(
                         onExam = { onOpenExam(item.subject.id, null) },
                         onOpenUnits = { unitSheetSubject = item.subject },
                         onOpenTheory = { openTheory(item.subject, null) },
+                        onExpandCurriculum = { expandTargetSubjectId = item.subject.id },
                         onDelete = { deleteTarget = item.subject }
                     )
                 }
@@ -403,8 +409,29 @@ fun HomeScreen(
             },
             onTheoryUnit = { unitId ->
                 openTheory(targetSubject, unitId)
+            },
+            onExpandCurriculum = {
+                expandTargetSubjectId = targetSubject.id
             }
         )
+    }
+
+    expandTargetSubjectId?.let { targetId ->
+        val target = dashboards.firstOrNull { it.subject.id == targetId }
+        if (target != null) {
+            CurriculumExpansionDialog(
+                container = container,
+                subjectId = target.subject.id,
+                subjectName = target.subject.name,
+                currentLevel = target.subject.userLevel,
+                completedUnitsCount = target.completedUnits,
+                onDismiss = { _ -> expandTargetSubjectId = null },
+                onExpandedAndStart = {
+                    expandTargetSubjectId = null
+                    onOpenStudy(target.subject.id, null)
+                }
+            )
+        }
     }
 
     theoryTarget?.let { (targetSubject, _) ->
@@ -540,6 +567,7 @@ private fun SubjectGameCard(
     onExam: () -> Unit,
     onOpenUnits: () -> Unit,
     onOpenTheory: () -> Unit,
+    onExpandCurriculum: () -> Unit,
     onDelete: () -> Unit
 ) {
     val g = MaterialTheme.game
@@ -547,6 +575,7 @@ private fun SubjectGameCard(
     val unitProgress = if (item.totalUnits > 0) {
         item.completedUnits.toFloat() / item.totalUnits.toFloat()
     } else 0f
+    val allUnitsDone = item.totalUnits > 0 && item.completedUnits >= item.totalUnits
     val activeUnitDone = item.totalUnits > 0 &&
         item.completedUnits < item.totalUnits &&
         item.activeUnitTotalCards > 0 &&
@@ -596,7 +625,10 @@ private fun SubjectGameCard(
                         Text(
                             subject.name,
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         GamePillBadge(
                             text = subject.userLevel,
@@ -768,6 +800,25 @@ private fun SubjectGameCard(
                     Icon(Icons.Default.Quiz, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("시험", fontWeight = FontWeight.ExtraBold)
+                }
+            }
+
+            if (allUnitsDone) {
+                Spacer(Modifier.height(10.dp))
+                TactileButton(
+                    onClick = onExpandCurriculum,
+                    style = TactileStyle.GOLD,
+                    height = 44.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "다음 단계 커리큘럼 확장하기",
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

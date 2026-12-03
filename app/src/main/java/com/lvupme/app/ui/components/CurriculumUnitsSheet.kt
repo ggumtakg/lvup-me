@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
@@ -57,12 +58,14 @@ fun CurriculumUnitsBottomSheet(
     onStudyUnit: (unitId: Long, isPastCompleted: Boolean) -> Unit,
     onExamUnit: (unitId: Long) -> Unit,
     onTheoryUnit: ((unitId: Long) -> Unit)? = null,
+    onExpandCurriculum: (() -> Unit)? = null,
     onReturnToActiveProgress: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val g = MaterialTheme.game
     val unitList = units.orEmpty()
     val completedCount = unitList.count { it.unit.status == UnitStatus.COMPLETED }
+    val allUnitsCompleted = unitList.isNotEmpty() && completedCount == unitList.size
     val activeProgressUnit = unitList.firstOrNull { it.unit.status == UnitStatus.ACTIVE }
 
     ModalBottomSheet(
@@ -104,6 +107,48 @@ fun CurriculumUnitsBottomSheet(
                         containerColor = g.emeraldSoft,
                         contentColor = g.emerald
                     )
+                }
+            }
+
+            if (allUnitsCompleted && onExpandCurriculum != null) {
+                Spacer(Modifier.height(12.dp))
+                GamifiedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = g.goldSoft,
+                    borderColor = g.gold,
+                    lipColor = g.goldLip
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "🏆 현재 단계의 모든 단원을 완료했어요!",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = g.gold
+                        )
+                        TactileButton(
+                            onClick = {
+                                onDismiss()
+                                onExpandCurriculum()
+                            },
+                            style = TactileStyle.GOLD,
+                            height = 44.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "AI로 다음 단계 커리큘럼 확장하기",
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 

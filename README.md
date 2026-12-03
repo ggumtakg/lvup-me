@@ -38,6 +38,7 @@ Gemini API를 활용해 원하는 과목의 레벨 테스트·커리큘럼·퀴�
   - 단원별 100% 완료 화면에서 체크포인트 시험으로 다음 단원을 해금하고, 커리큘럼 단원 목록에서 완료한 과거 단원을 골라 기존 진도를 유지한 채 한 바퀴 집중 복습하거나 시험을 재응시할 수 있습니다.
   - 시험 종료 후 틀린 문제가 있으면 **틀린 문제 확인하기(오답 노트)**로 내 답·정답·해설을 바로 확인할 수 있으며, 최근 시험 기록에서도 언제든 다시 볼 수 있습니다.
   - 전 범위 **AI 종합 모의시험**과 실전 상황 판단·함정 비교·복합 응용력을 점검하는 **AI 심화 응용문제 풀이**를 지원합니다.
+- **다음 단계 커리큘럼 무한 확장 (레벨업)**: 현재 단계의 모든 단원을 완료하면 기존 학습 기록과 취약점을 이어받아 AI가 중복 없는 상위 수준의 새 단원 5~6개를 계속 생성하고 과목 레벨을 한 단계씩 승급합니다(이전 단원은 5:1 복습 및 단원 목록에 그대로 유지).
 - **홈 위젯 & 잠금화면 집중 모드**
   - 메인 과목 1개를 지정해 **홈 화면 Glance 위젯**, **잠금화면 알림 카드**, **전용 잠금화면 학습 화면**(화면 켜짐 연동 + 미니 퀴즈)에서 바로 복습할 수 있습니다.
 - **로컬 우선 설계 & 보안**
@@ -73,7 +74,7 @@ app/src/main/java/com/lvupme/app/
 ├── lockscreen/       # LockScreenService, BootReceiver
 ├── notification/     # NotificationHelper, NotificationActionReceiver
 ├── ui/
-│   ├── components/   # 공용 UI 컴포넌트 (CurriculumUnitsBottomSheet, ExamWrongAnswersSheet, UnitTheorySheet)
+│   ├── components/   # 공용 UI 컴포넌트 (CurriculumUnitsBottomSheet, CurriculumExpansionDialog, ExamWrongAnswersSheet, UnitTheorySheet)
 │   ├── home/         # 홈 대시보드 (일일 퀘스트, 과목 카드, 메인 과목 지정)
 │   ├── onboarding/   # AI 온보딩 채팅, 레벨 테스트
 │   ├── study/        # 퀴즈 학습 루프 (객관식/단답형, 힌트/해설, TTS)
@@ -121,7 +122,7 @@ keyPassword=YOUR_KEY_PASSWORD
 
 ## 설치 및 초기 설정
 
-1. [GitHub Releases](https://github.com/ggumtakg/lvup-me/releases)에서 최신 Release APK(`LvUpMe-v1.2.0-release.apk`)를 다운로드해 Android 기기에 설치합니다.
+1. [GitHub Releases](https://github.com/ggumtakg/lvup-me/releases)에서 최신 Release APK(`LvUpMe-v1.3.0-release.apk`)를 다운로드해 Android 기기에 설치합니다.
 2. 앱 실행 후 **설정 → Gemini API 설정**에서 본인의 API 키를 입력하고 **모델 목록 불러오기**로 사용할 모델(예: `gemini-2.5-flash`)을 선택합니다.
 3. 홈 화면의 **새 과목 추가**를 눌러 AI와 함께 첫 학습 커리큘럼을 생성합니다.
 

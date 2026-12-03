@@ -24,14 +24,18 @@ import com.lvupme.app.domain.ScheduledQuestion
 import com.lvupme.app.domain.SrsScheduler
 import com.lvupme.app.notification.NotificationHelper
 import com.lvupme.app.widget.LvUpWidget
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -85,6 +89,20 @@ data class StudyHistorySnapshot(
     val recentQuestionTypes: List<String>
 )
 
+data class CurriculumExpansionResult(
+    val previousLevel: String,
+    val nextLevel: String,
+    val summaryMessage: String,
+    val addedUnits: List<CurriculumUnitEntity>
+)
+
+sealed interface CurriculumExpansionUiState {
+    data object Idle : CurriculumExpansionUiState
+    data object Loading : CurriculumExpansionUiState
+    data class Success(val result: CurriculumExpansionResult) : CurriculumExpansionUiState
+    data class Error(val message: String) : CurriculumExpansionUiState
+}
+
 class LearningRepository(
     private val context: Context,
     private val db: LvUpDatabase,
@@ -94,6 +112,49 @@ class LearningRepository(
     private val scheduler = SrsScheduler()
     private val json = Json { ignoreUnknownKeys = true }
     private val prefetchMutex = Mutex()
+    private val expansionMutex = Mutex()
+    private val expansionStates = MutableStateFlow<Map<Long, CurriculumExpansionUiState>>(emptyMap())
+
+    fun observeCurriculumExpansionState(subjectId: Long): Flow<CurriculumExpansionUiState> =
+        expansionStates.map { it[subjectId] ?: CurriculumExpansionUiState.Idle }
+
+    fun clearCurriculumExpansionState(subjectId: Long) {
+        expansionStates.update { map ->
+            if (map[subjectId] is CurriculumExpansionUiState.Loading) map else map - subjectId
+        }
+    }
+
+    /**
+     * Launches curriculum expansion on appScope so screen rotation or dialog dismissal never
+     * cancels the transaction or loses the result. Duplicate triggers while Loading/Success are ignored.
+     */
+    fun startCurriculumExpansion(appScope: CoroutineScope, subjectId: Long) {
+        var shouldStart = false
+        expansionStates.update { map ->
+            val current = map[subjectId]
+            if (current is CurriculumExpansionUiState.Loading || current is CurriculumExpansionUiState.Success) {
+                map
+            } else {
+                shouldStart = true
+                map + (subjectId to CurriculumExpansionUiState.Loading)
+            }
+        }
+        if (!shouldStart) return
+
+        appScope.launch {
+            runCatching {
+                expandCurriculumToNextStage(subjectId)
+            }.onSuccess { result ->
+                expansionStates.update { it + (subjectId to CurriculumExpansionUiState.Success(result)) }
+            }.onFailure { e ->
+                expansionStates.update {
+                    it + (subjectId to CurriculumExpansionUiState.Error(
+                        e.message ?: "다음 단계 커리큘럼 생성에 실패했습니다."
+                    ))
+                }
+            }
+        }
+    }
 
     fun observeSubjects(): Flow<List<SubjectEntity>> = db.subjectDao().observeAll()
 
@@ -330,6 +391,93 @@ class LearningRepository(
         refreshWidget()
         subjectId
     }
+
+    /**
+     * Expands a completed subject's curriculum by generating a new next-stage batch of units
+     * (5-6 units), promoting SubjectEntity.userLevel, activating the first newly added unit,
+     * and prefetching its initial learning cards.
+     */
+    suspend fun expandCurriculumToNextStage(subjectId: Long): CurriculumExpansionResult =
+        expansionMutex.withLock {
+            val subject = db.subjectDao().getById(subjectId)
+                ?: error("과목을 찾을 수 없습니다.")
+            val existingUnits = db.curriculumDao().getUnits(subjectId)
+            require(existingUnits.isNotEmpty() && existingUnits.all { it.status == UnitStatus.COMPLETED }) {
+                "모든 기존 단원을 완료한 뒤에 다음 단계로 확장할 수 있습니다."
+            }
+
+            val completedTitles = existingUnits.map { "${it.orderIndex}단원: ${it.title}" }
+            val cardsById = db.cardDao().getBySubject(subjectId).associateBy { it.id }
+            val weakTopics = db.reviewDao().getBySubject(subjectId)
+                .filter { it.isWeak }
+                .sortedByDescending { it.wrongCount }
+                .mapNotNull { cardsById[it.cardId]?.title }
+                .distinct()
+                .take(10)
+
+            val nextStartOrder = (existingUnits.maxOfOrNull { it.orderIndex } ?: 0) + 1
+            val dto = geminiClient.generateNextStageCurriculum(
+                subject = subject.name,
+                subTopic = subject.subTopic,
+                goalSummary = subject.goalSummary,
+                currentLevel = subject.userLevel,
+                completedUnitTitles = completedTitles,
+                weakTopics = weakTopics,
+                startOrderIndex = nextStartOrder,
+                unitCount = 5
+            )
+            val existingTitleSet = existingUnits.mapTo(HashSet()) { it.title.trim().lowercase() }
+            val cleanUnits = dto.units
+                .filter { it.title.isNotBlank() }
+                .sortedBy { it.orderIndex }
+                .distinctBy { it.title.trim().lowercase() }
+                .filterNot { it.title.trim().lowercase() in existingTitleSet }
+                .take(6)
+            require(cleanUnits.isNotEmpty()) {
+                "AI가 기존 단원과 중복되지 않는 새 단원을 생성하지 못했습니다. 다시 시도해 주세요."
+            }
+
+            val nextLevel = dto.nextLevel.trim().ifBlank { subject.userLevel }
+            val (prevLevel, addedUnits) = withContext(NonCancellable) {
+                db.withTransaction {
+                    // Re-fetch latest SubjectEntity & units inside transaction so concurrent updates are preserved
+                    val latestSubject = db.subjectDao().getById(subjectId)
+                        ?: error("과목을 찾을 수 없습니다.")
+                    val currentUnits = db.curriculumDao().getUnits(subjectId)
+                    require(currentUnits.isNotEmpty() && currentUnits.all { it.status == UnitStatus.COMPLETED }) {
+                        "이미 진행 중인 단원이 있습니다."
+                    }
+                    val startOrder = (currentUnits.maxOfOrNull { it.orderIndex } ?: 0) + 1
+                    val entities = cleanUnits.mapIndexed { idx, draft ->
+                        CurriculumUnitEntity(
+                            subjectId = subjectId,
+                            orderIndex = startOrder + idx,
+                            title = draft.title.trim(),
+                            description = draft.description.trim(),
+                            status = if (idx == 0) UnitStatus.ACTIVE else UnitStatus.LOCKED,
+                            isPrefetched = false
+                        )
+                    }
+                    val insertedIds = db.curriculumDao().insertAll(entities)
+                    if (nextLevel != latestSubject.userLevel) {
+                        db.subjectDao().update(latestSubject.copy(userLevel = nextLevel))
+                    }
+                    latestSubject.userLevel to entities.zip(insertedIds) { entity, id -> entity.copy(id = id) }
+                }
+            }
+
+            runCatching { ensureActiveUnitPrefetched(subjectId) }
+            refreshWidget()
+
+            CurriculumExpansionResult(
+                previousLevel = prevLevel,
+                nextLevel = nextLevel,
+                summaryMessage = dto.summaryMessage.trim().ifBlank {
+                    "축하합니다! ${nextLevel} 단계의 새 단원 ${addedUnits.size}개가 열렸습니다."
+                },
+                addedUnits = addedUnits
+            )
+        }
 
     suspend fun setMainWidgetSubject(subjectId: Long) {
         db.subjectDao().setMainWidgetSubject(subjectId)
