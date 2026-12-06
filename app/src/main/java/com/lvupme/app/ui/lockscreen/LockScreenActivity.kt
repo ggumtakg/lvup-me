@@ -77,6 +77,7 @@ import com.lvupme.app.ui.theme.LvUpMeTheme
 import com.lvupme.app.ui.theme.TactileButton
 import com.lvupme.app.ui.theme.TactileStyle
 import com.lvupme.app.ui.theme.game
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -84,6 +85,7 @@ import kotlinx.serialization.json.Json
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 class LockScreenActivity : ComponentActivity() {
 
@@ -215,9 +217,13 @@ private fun LockScreenCardContent(
     var selectedChoice by remember { mutableStateOf<String?>(null) }
     var quizAnswered by remember { mutableStateOf(false) }
     var quizCorrect by remember { mutableStateOf(false) }
+    var quizWeakCleared by remember { mutableStateOf(false) }
+    var quizDailyGoalAchieved by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showQuizPanel by remember { mutableStateOf(false) }
+    val quizAttemptToken = remember { AtomicInteger(0) }
 
     fun loadCard(advance: Boolean) {
+        quizAttemptToken.incrementAndGet()
         scope.launch {
             val triple = container.learningRepository.getMainWidgetCard(advanceIndex = advance)
             if (triple != null) {
@@ -235,6 +241,8 @@ private fun LockScreenCardContent(
                 selectedChoice = null
                 quizAnswered = false
                 quizCorrect = false
+                quizWeakCleared = false
+                quizDailyGoalAchieved = null
                 showQuizPanel = false
                 if (advance) {
                     container.learningRepository.refreshWidget()
@@ -441,19 +449,18 @@ private fun LockScreenCardContent(
                                                 state = visualState,
                                                 enabled = !quizAnswered,
                                                 onClick = {
+                                                    if (quizAnswered) return@ChoiceTileCard
+                                                    val myToken = quizAttemptToken.incrementAndGet()
                                                     selectedChoice = ch
                                                     quizCorrect = isThisAnswer
                                                     quizAnswered = true
-                                                    if (isThisAnswer) {
-                                                        container.soundEffectManager.playCorrect(1)
-                                                    } else {
-                                                        container.soundEffectManager.playWrong()
-                                                    }
-                                                    container.appScope.launch {
+                                                    quizWeakCleared = false
+                                                    quizDailyGoalAchieved = null
+                                                    val commitDeferred = container.appScope.async {
                                                         val existing = container.database.reviewDao().getByCard(c.id)
                                                             ?: SrsScheduler().defaultReviewState(c)
                                                         val activeUnitId = container.database.curriculumDao().getActiveUnit(s.id)?.id
-                                                        container.learningRepository.recordStudyAnswer(
+                                                        val outcome = container.learningRepository.recordStudyAnswer(
                                                             scheduled = ScheduledQuestion(
                                                                 card = c,
                                                                 question = q,
@@ -464,7 +471,34 @@ private fun LockScreenCardContent(
                                                             userInput = ch,
                                                             backgroundScope = container.appScope
                                                         )
-                                                        container.learningRepository.refreshWidget()
+                                                        // Refresh Glance widget in background without blocking answer audio/UI
+                                                        container.appScope.launch {
+                                                            container.learningRepository.refreshWidget()
+                                                        }
+                                                        // Play audio on appScope so quick dismissal never burns & drops daily quest cue
+                                                        if (quizAttemptToken.get() == myToken) {
+                                                            when {
+                                                                outcome.weakCleared -> container.soundEffectManager.playWeakCleared()
+                                                                isThisAnswer -> container.soundEffectManager.playCorrect(1)
+                                                                else -> container.soundEffectManager.playWrong()
+                                                            }
+                                                        }
+                                                        if (outcome.dailyGoalAchieved) {
+                                                            container.appScope.launch {
+                                                                delay(340L)
+                                                                container.soundEffectManager.playDailyGoal()
+                                                            }
+                                                        }
+                                                        outcome
+                                                    }
+                                                    scope.launch {
+                                                        val outcome = runCatching { commitDeferred.await() }.getOrNull() ?: return@launch
+                                                        if (quizAttemptToken.get() == myToken) {
+                                                            quizWeakCleared = outcome.weakCleared
+                                                            if (outcome.dailyGoalAchieved) {
+                                                                quizDailyGoalAchieved = outcome.todayCount to outcome.dailyGoal
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             )
@@ -490,6 +524,24 @@ private fun LockScreenCardContent(
                                                         q.wrongReason,
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                                if (quizWeakCleared) {
+                                                    Spacer(Modifier.height(6.dp))
+                                                    Text(
+                                                        "💪 취약 개념 극복 완료!",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = g.gold
+                                                    )
+                                                }
+                                                quizDailyGoalAchieved?.let { (cnt, goal) ->
+                                                    Spacer(Modifier.height(6.dp))
+                                                    Text(
+                                                        "🏆 오늘의 일일 퀘스트 달성! ($cnt/$goal)",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = g.gold
                                                     )
                                                 }
                                             }

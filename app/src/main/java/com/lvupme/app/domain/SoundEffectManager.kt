@@ -16,7 +16,11 @@ enum class SoundCue {
     COMBO,
     UNIT_COMPLETE,
     EXAM_PASS,
-    EXAM_FAIL
+    EXAM_FAIL,
+    DAILY_GOAL,
+    WEAK_CLEARED,
+    EXAM_PERFECT,
+    EXAM_TAP
 }
 
 private data class PendingCuePlay(
@@ -76,7 +80,11 @@ class SoundEffectManager(
             SoundCue.COMBO to soundPool.load(appContext, R.raw.sfx_combo, 1),
             SoundCue.UNIT_COMPLETE to soundPool.load(appContext, R.raw.sfx_unit_complete, 1),
             SoundCue.EXAM_PASS to soundPool.load(appContext, R.raw.sfx_exam_pass, 1),
-            SoundCue.EXAM_FAIL to soundPool.load(appContext, R.raw.sfx_exam_fail, 1)
+            SoundCue.EXAM_FAIL to soundPool.load(appContext, R.raw.sfx_exam_fail, 1),
+            SoundCue.DAILY_GOAL to soundPool.load(appContext, R.raw.sfx_daily_goal, 1),
+            SoundCue.WEAK_CLEARED to soundPool.load(appContext, R.raw.sfx_weak_cleared, 1),
+            SoundCue.EXAM_PERFECT to soundPool.load(appContext, R.raw.sfx_exam_perfect, 1),
+            SoundCue.EXAM_TAP to soundPool.load(appContext, R.raw.sfx_exam_tap, 1)
         )
 
         appScope.launch {
@@ -88,8 +96,10 @@ class SoundEffectManager(
 
     private fun playLoadedSample(cue: SoundCue, sampleId: Int) {
         val volume = when (cue) {
+            SoundCue.EXAM_TAP -> 0.42f
             SoundCue.WRONG -> 0.55f
             SoundCue.EXAM_FAIL -> 0.65f
+            SoundCue.EXAM_PERFECT -> 0.85f
             else -> 0.80f
         }
         runCatching {
@@ -120,7 +130,19 @@ class SoundEffectManager(
 
     fun playUnitComplete() = play(SoundCue.UNIT_COMPLETE)
 
-    fun playExamResult(passed: Boolean) {
-        play(if (passed) SoundCue.EXAM_PASS else SoundCue.EXAM_FAIL)
+    fun playDailyGoal() = play(SoundCue.DAILY_GOAL)
+
+    fun playWeakCleared() = play(SoundCue.WEAK_CLEARED)
+
+    fun playExamPerfect() = play(SoundCue.EXAM_PERFECT)
+
+    fun playExamTap() = play(SoundCue.EXAM_TAP)
+
+    fun playExamResult(passed: Boolean, scorePercent: Int = 0) {
+        when {
+            passed && scorePercent >= 100 -> play(SoundCue.EXAM_PERFECT)
+            passed -> play(SoundCue.EXAM_PASS)
+            else -> play(SoundCue.EXAM_FAIL)
+        }
     }
 }

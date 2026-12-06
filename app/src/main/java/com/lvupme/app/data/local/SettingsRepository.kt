@@ -89,6 +89,7 @@ class SettingsRepository(private val context: Context) {
         val WIDGET_CARD_INDEX = intPreferencesKey("widget_card_index")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val VIEWED_THEORY_UNIT_IDS = stringSetPreferencesKey("viewed_theory_unit_ids")
+        val DAILY_GOAL_CELEBRATED_DATE = stringPreferencesKey("daily_goal_celebrated_date")
     }
 
     private fun Preferences.toAppSettings(): AppSettings = AppSettings(
@@ -137,6 +138,28 @@ class SettingsRepository(private val context: Context) {
     suspend fun clearViewedTheoryUnits() {
         context.dataStore.edit { p ->
             p.remove(Keys.VIEWED_THEORY_UNIT_IDS)
+        }
+    }
+
+    /**
+     * Atomically marks [dateKey] (YYYY-MM-DD) as celebrated for daily quest completion.
+     * Returns true only the FIRST time this date is marked.
+     */
+    suspend fun markDailyGoalCelebratedIfFirstToday(dateKey: String): Boolean {
+        if (dateKey.isBlank()) return false
+        var firstTime = false
+        context.dataStore.edit { p ->
+            if (p[Keys.DAILY_GOAL_CELEBRATED_DATE] != dateKey) {
+                p[Keys.DAILY_GOAL_CELEBRATED_DATE] = dateKey
+                firstTime = true
+            }
+        }
+        return firstTime
+    }
+
+    suspend fun clearDailyGoalCelebratedDate() {
+        context.dataStore.edit { p ->
+            p.remove(Keys.DAILY_GOAL_CELEBRATED_DATE)
         }
     }
 

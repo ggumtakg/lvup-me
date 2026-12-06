@@ -423,10 +423,23 @@ fun StatsScreen(
                                         }
                                     )
                                 }
+                                val isPerfectExam = exam.passed && exam.scorePercent >= 100 && exam.totalQuestions > 0
                                 GamePillBadge(
-                                    text = "${exam.scorePercent}점 (${if (exam.passed) "통과" else "미달"})",
-                                    containerColor = if (exam.passed) g.emeraldSoft else g.coralSoft,
-                                    contentColor = if (exam.passed) g.emerald else g.coral
+                                    text = when {
+                                        isPerfectExam -> "👑 100점 만점"
+                                        exam.passed -> "${exam.scorePercent}점 (통과)"
+                                        else -> "${exam.scorePercent}점 (미달)"
+                                    },
+                                    containerColor = when {
+                                        isPerfectExam -> g.goldSoft
+                                        exam.passed -> g.emeraldSoft
+                                        else -> g.coralSoft
+                                    },
+                                    contentColor = when {
+                                        isPerfectExam -> g.gold
+                                        exam.passed -> g.emerald
+                                        else -> g.coral
+                                    }
                                 )
                             }
                         }

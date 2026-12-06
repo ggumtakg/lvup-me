@@ -98,6 +98,7 @@ class BackupManager(
             if (payload.exams.isNotEmpty()) db.examDao().insertAll(payload.exams)
         }
         settingsRepository.clearViewedTheoryUnits()
+        settingsRepository.clearDailyGoalCelebratedDate()
         return settingsRepository.updateSettings { payload.settings }
     }
 }

@@ -694,7 +694,7 @@ fun SettingsScreen(container: AppContainer) {
             // 6. Sound Effects & TTS Settings
             SettingsSection("효과음 & TTS 발음 설정") {
                 ToggleSettingRow(
-                    title = "학습·성취 효과음 켜기 (정답·단원 완료·시험 합격)",
+                    title = "학습·성취 효과음 켜기 (정답·약점 극복·일일 퀘스트·시험)",
                     checked = settings.soundEffectsEnabled,
                     onCheckedChange = { c ->
                         applySettings { it.copy(soundEffectsEnabled = c) }
@@ -705,7 +705,7 @@ fun SettingsScreen(container: AppContainer) {
                 )
                 TactileButton(
                     onClick = {
-                        container.soundEffectManager.play(SoundCue.EXAM_PASS, forcePreview = true)
+                        container.soundEffectManager.play(SoundCue.EXAM_PERFECT, forcePreview = true)
                     },
                     style = TactileStyle.NEUTRAL,
                     height = 42.dp,

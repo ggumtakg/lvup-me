@@ -303,31 +303,59 @@ fun ExamScreen(
                     }
 
                     vm.finishedResult?.let { res ->
+                        val isPerfect = res.passed && res.scorePercent >= 100 && res.totalQuestions > 0
                         val resultWrongs = remember(res.id, res.wrongItemsJson, vm.lastWrongItems) {
                             vm.lastWrongItems.ifEmpty {
                                 container.learningRepository.parseExamWrongItems(res.wrongItemsJson)
                             }
                         }
+                        val cardContainer = when {
+                            isPerfect -> g.goldSoft
+                            res.passed -> g.emeraldSoft
+                            else -> g.coralSoft
+                        }
+                        val cardAccent = when {
+                            isPerfect -> g.gold
+                            res.passed -> g.emerald
+                            else -> g.coral
+                        }
+                        val cardLip = when {
+                            isPerfect -> g.goldLip
+                            res.passed -> g.emeraldLip
+                            else -> g.coralLip
+                        }
                         GamifiedCard(
                             modifier = Modifier.fillMaxWidth(),
-                            containerColor = if (res.passed) g.emeraldSoft else g.coralSoft,
-                            borderColor = if (res.passed) g.emerald else g.coral,
-                            lipColor = if (res.passed) g.emeraldLip else g.coralLip
+                            containerColor = cardContainer,
+                            borderColor = cardAccent,
+                            lipColor = cardLip
                         ) {
                             Column(Modifier.padding(18.dp)) {
+                                if (isPerfect) {
+                                    GamePillBadge(
+                                        text = "👑 PERFECT CLEAR · 전 문항 정답!",
+                                        containerColor = g.gold,
+                                        contentColor = Color(0xFF2E1B00)
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
                                         Icons.Default.EmojiEvents,
                                         contentDescription = null,
-                                        tint = if (res.passed) g.emerald else g.coral,
+                                        tint = cardAccent,
                                         modifier = Modifier.size(28.dp)
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        if (res.passed) "시험 합격! (${res.scorePercent}점)" else "재도전 필요 (${res.scorePercent}점)",
+                                        when {
+                                            isPerfect -> "완벽한 만점 합격! (100점) ✨"
+                                            res.passed -> "시험 합격! (${res.scorePercent}점)"
+                                            else -> "재도전 필요 (${res.scorePercent}점)"
+                                        },
                                         style = MaterialTheme.typography.headlineSmall,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = if (res.passed) g.emerald else g.coral
+                                        color = cardAccent
                                     )
                                 }
                                 Spacer(Modifier.height(6.dp))
@@ -664,10 +692,23 @@ fun ExamScreen(
                                                 }
                                             )
                                         }
+                                        val isPerfectExam = exam.passed && exam.scorePercent >= 100 && exam.totalQuestions > 0
                                         GamePillBadge(
-                                            text = if (exam.passed) "통과" else "미달",
-                                            containerColor = if (exam.passed) g.emeraldSoft else g.coralSoft,
-                                            contentColor = if (exam.passed) g.emerald else g.coral
+                                            text = when {
+                                                isPerfectExam -> "👑 만점"
+                                                exam.passed -> "통과"
+                                                else -> "미달"
+                                            },
+                                            containerColor = when {
+                                                isPerfectExam -> g.goldSoft
+                                                exam.passed -> g.emeraldSoft
+                                                else -> g.coralSoft
+                                            },
+                                            contentColor = when {
+                                                isPerfectExam -> g.gold
+                                                exam.passed -> g.emerald
+                                                else -> g.coral
+                                            }
                                         )
                                     }
                                 }

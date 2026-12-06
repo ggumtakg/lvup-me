@@ -39,8 +39,8 @@ Gemini API를 활용해 원하는 과목의 레벨 테스트·커리큘럼·퀴�
   - 시험 단답형 경계 오답은 최종 점수 확정 전 **AI 의미 재채점**을 자동 수행하며, 종료 후 틀린 문제가 있으면 **틀린 문제 확인하기(오답 노트)**로 내 답·정답·해설을 바로 확인할 수 있습니다.
   - 해금된 전 범위를 균형 있게 출제하는 **AI 종합 모의시험**과 실전 상황 판단·함정 비교·복합 응용력을 점검하는 **AI 심화 응용문제 풀이**를 지원합니다.
 - **다음 단계 커리큘럼 무한 확장 (레벨업)**: 현재 단계의 모든 단원을 완료하면 기존 학습 기록과 취약점을 이어받아 AI가 중복 없는 상위 수준의 새 단원 5~6개를 계속 생성하고 과목 레벨을 한 단계씩 승급합니다(이전 단원은 5:1 복습 및 단원 목록에 그대로 유지).
-- **학습·성취 효과음 & 통계 대시보드**
-  - 정답, 3+ 콤보, 오답, 단원 완료, 시험 합격·레벨업, 커리큘럼 확장 등 핵심 성취 순간마다 저지연 **`SoundPool` 효과음**을 재생하며, **설정**에서 켜기/끄기 및 미리 듣기를 제어할 수 있습니다.
+- **학습·성취 효과음(10종) & 통계 대시보드**
+  - 정답, 3+ 콤보, 오답, **취약 개념 극복**, **오늘의 일일 퀘스트 달성**, 단원 완료, 시험 합격·레벨업, **시험 100점 퍼펙트 클리어**, 시험·수준 테스트 중립 답안 제출('톡'), 커리큘럼 확장 등 핵심 순간마다 저지연 **`SoundPool` 효과음**과 전용 화면 축하 배너/배지를 제공하며, **설정**에서 켜기/끄기 및 미리 듣기를 제어할 수 있습니다.
   - 통계 탭에서 **오늘 학습량 · 연속 학습일 · 최근 정답률**, 과목별 진도율(탭하여 즉시 학습), 취약 개념 과목 필터, 시험 이력(`과목명 · 단원 · 응시 일시`)을 한눈에 확인할 수 있습니다.
 - **홈 위젯 & 잠금화면 집중 모드**
   - 메인 과목 1개를 지정해 **홈 화면 Glance 위젯**, **잠금화면 알림 카드**, **전용 잠금화면 학습 화면**(화면 켜짐 3분 간격 자동 순환 + 미니 퀴즈)에서 바로 복습할 수 있습니다.
@@ -58,7 +58,7 @@ Gemini API를 활용해 원하는 과목의 레벨 테스트·커리큘럼·퀴�
 | Database & Storage | Room (SQLite), DataStore Preferences, Android Keystore (`AES/GCM/NoPadding`) |
 | Background & Widget | WorkManager, Jetpack Glance (`AppWidget`), Foreground Service & BroadcastReceiver |
 | AI & Network | Gemini REST API (`v1beta`), OkHttp, Kotlinx Serialization |
-| Audio & Speech | Android `SoundPool` (6종 커스텀 WAV 효과음), Android `TextToSpeech` |
+| Audio & Speech | Android `SoundPool` (10종 커스텀 WAV 효과음), Android `TextToSpeech` |
 | Minimum / Target SDK | `minSdk 26` (Android 8.0) / `compileSdk 35` / `targetSdk 35` (Android 15) |
 
 ---
@@ -125,7 +125,7 @@ keyPassword=YOUR_KEY_PASSWORD
 
 ## 설치 및 초기 설정
 
-1. [GitHub Releases](https://github.com/ggumtakg/lvup-me/releases)에서 최신 Release APK(`LvUpMe-v1.4.0-release.apk`)를 다운로드해 Android 기기에 설치합니다.
+1. [GitHub Releases](https://github.com/ggumtakg/lvup-me/releases)에서 최신 Release APK(`LvUpMe-v1.5.0-release.apk`)를 다운로드해 Android 기기에 설치합니다.
 2. 앱 실행 후 **설정 → Gemini API 설정**에서 본인의 API 키를 입력하고 **모델 목록 불러오기**로 사용할 모델(예: `gemini-2.5-flash`)을 선택합니다.
 3. 홈 화면의 **새 과목 추가**를 눌러 AI와 함께 첫 학습 커리큘럼을 생성합니다.
 

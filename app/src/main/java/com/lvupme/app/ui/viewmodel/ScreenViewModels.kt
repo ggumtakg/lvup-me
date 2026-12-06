@@ -19,6 +19,7 @@ import com.lvupme.app.data.local.UnitStatus
 import com.lvupme.app.data.remote.ChatMessageDto
 import com.lvupme.app.data.remote.LevelEvaluationDto
 import com.lvupme.app.data.remote.LevelTestQuestionDto
+import com.lvupme.app.data.repository.StudyAnswerOutcome
 import com.lvupme.app.domain.AnswerGrader
 import com.lvupme.app.domain.ScheduledQuestion
 import com.lvupme.app.ui.onboarding.OnboardingProposal
@@ -26,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
@@ -194,6 +196,7 @@ class LevelTestViewModel(
 
     fun submitAnswer(q: LevelTestQuestionDto, userAns: String) {
         if (isLoading || evaluation != null || questions.getOrNull(currentIndex) != q) return
+        container.soundEffectManager.playExamTap()
         val correct = if (q.type == QuestionType.SHORT_ANSWER) {
             AnswerGrader.gradeShortAnswer(userAns, q.answerText, q.acceptedAnswers).isCorrect
         } else {
@@ -369,6 +372,10 @@ class StudyViewModel(
         private set
     var backgroundReinforcementNotice by mutableStateOf(false)
         private set
+    var weakConceptCleared by mutableStateOf(false)
+        private set
+    var dailyGoalAchievedBanner by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
     var shuffledChoices by mutableStateOf<List<String>>(emptyList())
         private set
 
@@ -397,7 +404,7 @@ class StudyViewModel(
         }
 
     private var pendingCommit: PendingStudyCommit? = null
-    private var activeCommitDeferred: Deferred<Pair<Boolean, com.lvupme.app.data.repository.UnitReadiness>>? = null
+    private var activeCommitDeferred: Deferred<Pair<StudyAnswerOutcome, com.lvupme.app.data.repository.UnitReadiness>>? = null
     private var recheckJob: Job? = null
     private var loadJob: Job? = null
     private var questionToken = 0L
@@ -539,6 +546,10 @@ class StudyViewModel(
         backgroundReinforcementNotice = false
     }
 
+    fun dismissDailyGoalBanner() {
+        dailyGoalAchievedBanner = null
+    }
+
     fun continueExtraPracticeAfterUnitComplete() {
         continueAfterUnitComplete = true
         showUnitCompleteGate = false
@@ -561,17 +572,27 @@ class StudyViewModel(
         pendingCommit = null
         offerAiRecheck = false
         val targetUnitSnapshot = focusUnitId
+        val qSnap = questionToken
+        val modeSnap = modeToken
         val deferred = container.appScope.async {
-            val generated = repo.recordStudyAnswer(
+            val outcome = repo.recordStudyAnswer(
                 pending.scheduled,
                 pending.isCorrect,
                 pending.userInput,
                 backgroundScope = container.appScope
             )
             val readiness = repo.getUnitReadiness(subjectId, targetUnitId = targetUnitSnapshot)
-            generated to readiness
+            outcome to readiness
         }
         activeCommitDeferred = deferred
+        viewModelScope.launch {
+            val (outcome, readiness) = runCatching { deferred.await() }.getOrNull() ?: return@launch
+            if (activeCommitDeferred === deferred) activeCommitDeferred = null
+            handleAnswerOutcome(outcome, qSnap, alreadyPlayedWeakCleared = false)
+            if (modeSnap == modeToken) {
+                applyReadiness(readiness)
+            }
+        }
     }
 
     fun skipCurrentCard() {
@@ -655,31 +676,54 @@ class StudyViewModel(
         }
     }
 
+    private fun handleAnswerOutcome(
+        outcome: StudyAnswerOutcome,
+        qSnap: Long,
+        alreadyPlayedWeakCleared: Boolean
+    ) {
+        if (qSnap == questionToken) {
+            if (outcome.reinforcementCreated) {
+                reinforcementCreated = true
+            }
+            if (outcome.weakCleared) {
+                weakConceptCleared = true
+                if (!alreadyPlayedWeakCleared) {
+                    container.soundEffectManager.playWeakCleared()
+                }
+            }
+        }
+        if (outcome.dailyGoalAchieved) {
+            dailyGoalAchievedBanner = outcome.todayCount to outcome.dailyGoal
+            viewModelScope.launch {
+                delay(340L)
+                container.soundEffectManager.playDailyGoal()
+            }
+        }
+    }
+
     /**
      * Commits deferred study result on appScope (IO) and updates Compose state strictly on Main (viewModelScope).
      */
-    private suspend fun ensurePendingCommitted() {
+    private suspend fun ensurePendingCommitted(alreadyPlayedWeakCleared: Boolean = false) {
         val pending = pendingCommit ?: return
         pendingCommit = null
         val targetUnitSnapshot = focusUnitId
         val modeSnap = modeToken
         val qSnap = questionToken
         val deferred = container.appScope.async {
-            val generated = repo.recordStudyAnswer(
+            val outcome = repo.recordStudyAnswer(
                 pending.scheduled,
                 pending.isCorrect,
                 pending.userInput,
                 backgroundScope = container.appScope
             )
             val readiness = repo.getUnitReadiness(subjectId, targetUnitId = targetUnitSnapshot)
-            generated to readiness
+            outcome to readiness
         }
         activeCommitDeferred = deferred
-        val (generated, readiness) = deferred.await()
+        val (outcome, readiness) = deferred.await()
         if (activeCommitDeferred === deferred) activeCommitDeferred = null
-        if (qSnap == questionToken && generated) {
-            reinforcementCreated = true
-        }
+        handleAnswerOutcome(outcome, qSnap, alreadyPlayedWeakCleared = alreadyPlayedWeakCleared)
         if (modeSnap == modeToken) {
             applyReadiness(readiness)
         }
@@ -700,6 +744,7 @@ class StudyViewModel(
             feedbackReason = ""
             offerAiRecheck = false
             reinforcementCreated = false
+            weakConceptCleared = false
             backgroundReinforcementNotice = false
             showLessonCard = false
 
@@ -880,14 +925,18 @@ class StudyViewModel(
         answered = true
         isCorrect = correct
         reinforcementCreated = false
+        weakConceptCleared = false
         comboBeforeAnswer = comboStreak
         comboStreak = if (correct) comboStreak + 1 else 0
         feedbackReason = reason
         showLessonCard = true
-        if (correct) {
-            container.soundEffectManager.playCorrect(comboStreak)
-        } else {
-            container.soundEffectManager.playWrong()
+        val predictedWeakCleared = correct &&
+            scheduled.reviewState.isWeak &&
+            (scheduled.reviewState.consecutiveCorrect + 1) >= 2
+        when {
+            predictedWeakCleared -> container.soundEffectManager.playWeakCleared()
+            correct -> container.soundEffectManager.playCorrect(comboStreak)
+            else -> container.soundEffectManager.playWrong()
         }
         sessionIndex++
         recentCardIds.add(scheduled.card.id)
@@ -913,22 +962,20 @@ class StudyViewModel(
             val modeSnap = modeToken
             val qSnap = questionToken
             val deferred = container.appScope.async {
-                val generated = repo.recordStudyAnswer(
+                val outcome = repo.recordStudyAnswer(
                     scheduled,
                     correct,
                     userInput,
                     backgroundScope = container.appScope
                 )
                 val readiness = repo.getUnitReadiness(subjectId, targetUnitId = targetUnitSnapshot)
-                generated to readiness
+                outcome to readiness
             }
             activeCommitDeferred = deferred
             viewModelScope.launch {
-                val (generated, readiness) = runCatching { deferred.await() }.getOrNull() ?: return@launch
+                val (outcome, readiness) = runCatching { deferred.await() }.getOrNull() ?: return@launch
                 if (activeCommitDeferred === deferred) activeCommitDeferred = null
-                if (qSnap == questionToken && generated) {
-                    reinforcementCreated = true
-                }
+                handleAnswerOutcome(outcome, qSnap, alreadyPlayedWeakCleared = predictedWeakCleared)
                 if (modeSnap == modeToken) {
                     applyReadiness(readiness)
                 }
@@ -959,10 +1006,17 @@ class StudyViewModel(
                 isCorrect = aiGrade.isCorrect
                 feedbackReason = aiGrade.explanation
                 offerAiRecheck = false
+                val predictedWeakCleared = aiGrade.isCorrect &&
+                    scheduled.reviewState.isWeak &&
+                    (scheduled.reviewState.consecutiveCorrect + 1) >= 2
                 if (aiGrade.isCorrect) {
                     comboStreak = comboBeforeAnswer + 1
                     if (wasWrong) {
-                        container.soundEffectManager.playCorrect(comboStreak)
+                        if (predictedWeakCleared) {
+                            container.soundEffectManager.playWeakCleared()
+                        } else {
+                            container.soundEffectManager.playCorrect(comboStreak)
+                        }
                     }
                     if (wasWrong && isPastUnitReviewMode && scheduled.card.unitId == focusUnitId) {
                         reviewRoundCorrectCount++
@@ -970,7 +1024,7 @@ class StudyViewModel(
                 }
                 // Now commit the FINAL authoritative AI grade to Room DB
                 pendingCommit = PendingStudyCommit(scheduled, aiGrade.isCorrect, inputSnapshot)
-                ensurePendingCommitted()
+                ensurePendingCommitted(alreadyPlayedWeakCleared = wasWrong && predictedWeakCleared)
             }.onFailure { e ->
                 if (myQuestionToken != questionToken || myModeToken != modeToken) return@onFailure
                 feedbackReason = "AI 재채점 실패: ${e.message}"
@@ -988,12 +1042,17 @@ class StudyViewModel(
         pendingCommit = null
         if (pending != null) {
             container.appScope.launch {
-                repo.recordStudyAnswer(
-                    pending.scheduled,
-                    pending.isCorrect,
-                    pending.userInput,
-                    backgroundScope = container.appScope
-                )
+                val outcome = runCatching {
+                    repo.recordStudyAnswer(
+                        pending.scheduled,
+                        pending.isCorrect,
+                        pending.userInput,
+                        backgroundScope = container.appScope
+                    )
+                }.getOrNull()
+                if (outcome?.dailyGoalAchieved == true) {
+                    container.soundEffectManager.playDailyGoal()
+                }
             }
         }
         super.onCleared()
@@ -1251,7 +1310,8 @@ class ExamViewModel(
     }
 
     fun submitExamAnswer(q: LevelTestQuestionDto, userAns: String) {
-        if (isLoading || activeExamType == null || questions.isEmpty()) return
+        if (isLoading || activeExamType == null || questions.isEmpty() || questions.getOrNull(currentIndex) != q) return
+        container.soundEffectManager.playExamTap()
         val ok: Boolean
         var offerAiRecheck = false
         if (q.type == QuestionType.SHORT_ANSWER) {
@@ -1340,7 +1400,7 @@ class ExamViewModel(
                         unitTotalCards = readiness.totalCards
                         allUnitsCompleted = readiness.allUnitsCompleted
                         isRetakeCompletedUnit = readiness.unit?.status == UnitStatus.COMPLETED
-                        container.soundEffectManager.playExamResult(result.passed)
+                        container.soundEffectManager.playExamResult(result.passed, result.scorePercent)
                     }.onFailure { e ->
                         errorMsg = e.message ?: "시험 결과 저장 중 오류가 발생했습니다."
                         activeExamType = null

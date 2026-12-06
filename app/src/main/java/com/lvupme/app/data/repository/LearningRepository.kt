@@ -93,6 +93,14 @@ data class ReinforcementEvent(
     val cardId: Long
 )
 
+data class StudyAnswerOutcome(
+    val reinforcementCreated: Boolean = false,
+    val weakCleared: Boolean = false,
+    val dailyGoalAchieved: Boolean = false,
+    val todayCount: Int = 0,
+    val dailyGoal: Int = 0
+)
+
 data class StudyHistorySnapshot(
     val totalAttempts: Int,
     val recentCardIds: List<Long>,
@@ -769,7 +777,7 @@ class LearningRepository(
         isCorrect: Boolean,
         userInput: String,
         backgroundScope: CoroutineScope? = null
-    ): Boolean {
+    ): StudyAnswerOutcome {
         val settings = settingsRepository.getSettings()
         val latestState = db.reviewDao().getByCard(scheduled.card.id) ?: scheduled.reviewState
         val updatedState = scheduler.updateReviewState(
@@ -778,8 +786,12 @@ class LearningRepository(
             questionType = scheduled.question.type,
             weakThreshold = settings.weakWrongThreshold
         )
+        val weakCleared = latestState.isWeak && !updatedState.isWeak
 
-        withContext(NonCancellable) {
+        val today = LocalDate.now()
+        val startOfDayMillis = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+        val todayCount = withContext(NonCancellable) {
             db.withTransaction {
                 db.reviewDao().upsert(updatedState)
                 db.attemptDao().insert(
@@ -794,7 +806,14 @@ class LearningRepository(
                         userInput = userInput
                     )
                 )
+                db.attemptDao().getCountSince(startOfDayMillis)
             }
+        }
+
+        val dailyGoalAchieved = if (settings.dailyGoalQuestions > 0 && todayCount >= settings.dailyGoalQuestions) {
+            settingsRepository.markDailyGoalCelebratedIfFirstToday(today.toString())
+        } else {
+            false
         }
 
         val shouldReinforce = !scheduled.card.isAiReinforced &&
@@ -802,6 +821,7 @@ class LearningRepository(
             updatedState.isWeak &&
             !updatedState.reinforcementGenerated
 
+        var reinforcementCreated = false
         if (shouldReinforce) {
             if (backgroundScope != null) {
                 backgroundScope.launch {
@@ -817,22 +837,27 @@ class LearningRepository(
                         )
                     }
                 }
-                return false
-            }
-            val created = runCatching {
-                generateAndAttachReinforcement(scheduled.card, updatedState)
-            }.getOrDefault(false)
-            if (created) {
-                _reinforcementEvents.tryEmit(
-                    ReinforcementEvent(
-                        subjectId = scheduled.card.subjectId,
-                        cardId = scheduled.card.id
+            } else {
+                reinforcementCreated = runCatching {
+                    generateAndAttachReinforcement(scheduled.card, updatedState)
+                }.getOrDefault(false)
+                if (reinforcementCreated) {
+                    _reinforcementEvents.tryEmit(
+                        ReinforcementEvent(
+                            subjectId = scheduled.card.subjectId,
+                            cardId = scheduled.card.id
+                        )
                     )
-                )
+                }
             }
-            return created
         }
-        return false
+        return StudyAnswerOutcome(
+            reinforcementCreated = reinforcementCreated,
+            weakCleared = weakCleared,
+            dailyGoalAchieved = dailyGoalAchieved,
+            todayCount = todayCount,
+            dailyGoal = settings.dailyGoalQuestions
+        )
     }
 
     private suspend fun generateAndAttachReinforcement(

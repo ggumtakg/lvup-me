@@ -370,6 +370,57 @@ fun StudyScreen(
                 }
             }
 
+            vm.dailyGoalAchievedBanner?.let { (todayCnt, goalCnt) ->
+                GamifiedCard(
+                    containerColor = g.goldSoft,
+                    borderColor = g.gold,
+                    lipColor = g.goldLip,
+                    onClick = { vm.dismissDailyGoalBanner() }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Default.EmojiEvents,
+                                contentDescription = null,
+                                tint = g.gold,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column {
+                                Text(
+                                    "🏆 오늘의 일일 퀘스트 달성!",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = g.gold
+                                )
+                                Text(
+                                    "목표 ${goalCnt}문제 완료 (오늘 ${todayCnt}문제) · 멋진 꾸준함이에요!",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "확인",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = g.gold
+                        )
+                    }
+                }
+            }
+
             if (vm.backgroundReinforcementNotice) {
                 GamifiedCard(
                     containerColor = g.violetSoft,
@@ -944,6 +995,22 @@ fun StudyScreen(
                                 if (vm.feedbackReason.isNotBlank()) {
                                     Spacer(Modifier.height(6.dp))
                                     Text(vm.feedbackReason, style = MaterialTheme.typography.bodyMedium)
+                                }
+                                if (vm.weakConceptCleared && vm.isCorrect) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Surface(
+                                        color = g.goldSoft,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            "💪 취약 개념 극복 완료! 이제 약점 목록에서 졸업했어요.",
+                                            modifier = Modifier.padding(10.dp),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = g.gold,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
                                 }
                                 if (vm.reinforcementCreated) {
                                     Spacer(Modifier.height(10.dp))

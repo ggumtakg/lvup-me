@@ -102,4 +102,13 @@ class CoreUtilsTest {
         assertTrue("Legacy backup without soundEffectsEnabled should default to true", parsed.soundEffectsEnabled)
         assertEquals(20, parsed.dailyGoalQuestions)
     }
+
+    @Test
+    fun allTenSoundCuesAndStudyAnswerOutcomeDefaultsExist() {
+        assertEquals(10, com.lvupme.app.domain.SoundCue.entries.size)
+        val defaultOutcome = com.lvupme.app.data.repository.StudyAnswerOutcome()
+        assertFalse(defaultOutcome.weakCleared)
+        assertFalse(defaultOutcome.dailyGoalAchieved)
+        assertFalse(defaultOutcome.reinforcementCreated)
+    }
 }
