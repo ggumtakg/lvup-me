@@ -170,8 +170,10 @@ fun OnboardingChatScreen(
                 vm.errorMsg?.let { err ->
                     item(key = "error") {
                         val isApiKeyError = err.contains("API 키", ignoreCase = true) ||
+                            err.contains("API key", ignoreCase = true) ||
                             err.contains("API_KEY", ignoreCase = true) ||
-                            err.contains("401")
+                            err.contains("401") ||
+                            err.contains("403")
                         GamifiedCard(
                             containerColor = g.coralSoft,
                             borderColor = g.coral,

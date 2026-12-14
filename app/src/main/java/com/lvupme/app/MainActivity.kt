@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.lifecycleScope
 import com.lvupme.app.lockscreen.LockScreenService
 import com.lvupme.app.notification.NotificationHelper
+import com.lvupme.app.ui.components.UpdateAvailableDialog
 import com.lvupme.app.ui.navigation.LvUpNavGraph
 import com.lvupme.app.ui.theme.LvUpMeTheme
 import kotlinx.coroutines.flow.map
@@ -25,7 +26,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleDeepLinkIntent(intent)
+        if (savedInstanceState == null) {
+            handleDeepLinkIntent(intent)
+        }
 
         val container = (application as LvUpMeApp).container
         setContent {
@@ -34,6 +37,7 @@ class MainActivity : ComponentActivity() {
                 .map<com.lvupme.app.data.local.AppSettings, String?> { it.themeMode }
                 .collectAsState(initial = null)
             val themeMode = themeModeState ?: return@setContent
+            val showUpdateDialog by container.appUpdateManager.showStartupDialog.collectAsState()
 
             val systemDark = isSystemInDarkTheme()
             val darkTheme = when (themeMode) {
@@ -51,6 +55,12 @@ class MainActivity : ComponentActivity() {
                         deepLinkCardId.value = null
                     }
                 )
+                if (showUpdateDialog) {
+                    UpdateAvailableDialog(
+                        updateManager = container.appUpdateManager,
+                        onDismiss = { container.appUpdateManager.dismissStartupDialog() }
+                    )
+                }
             }
         }
     }
@@ -59,6 +69,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Sync LockScreenService safely from foreground (Android 12-15 FGS compliant)
         val container = (application as LvUpMeApp).container
+        container.appUpdateManager.onHostResumed(this)
         lifecycleScope.launch {
             val settings = container.settingsRepository.getSettings()
             LockScreenService.sync(this@MainActivity, settings.lockScreenOverlayEnabled)

@@ -10,9 +10,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "lvupme_settings")
@@ -41,6 +44,7 @@ data class AppSettings(
     val ttsAutoPlayDefault: Boolean = false,
     val ttsSpeechRate: Float = 1.0f,
     val soundEffectsEnabled: Boolean = true,
+    val autoCheckUpdatesOnLaunch: Boolean = true,
     val widgetCardIndex: Int = 0,
     val themeMode: String = "SYSTEM"
 ) {
@@ -86,6 +90,7 @@ class SettingsRepository(private val context: Context) {
         val TTS_AUTO_PLAY = booleanPreferencesKey("tts_auto_play_default")
         val TTS_SPEECH_RATE = floatPreferencesKey("tts_speech_rate")
         val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates_on_launch")
         val WIDGET_CARD_INDEX = intPreferencesKey("widget_card_index")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val VIEWED_THEORY_UNIT_IDS = stringSetPreferencesKey("viewed_theory_unit_ids")
@@ -115,6 +120,7 @@ class SettingsRepository(private val context: Context) {
         ttsAutoPlayDefault = this[Keys.TTS_AUTO_PLAY] ?: false,
         ttsSpeechRate = (this[Keys.TTS_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 2.0f),
         soundEffectsEnabled = this[Keys.SOUND_EFFECTS_ENABLED] ?: true,
+        autoCheckUpdatesOnLaunch = this[Keys.AUTO_CHECK_UPDATES] ?: true,
         widgetCardIndex = (this[Keys.WIDGET_CARD_INDEX] ?: 0).coerceAtLeast(0),
         themeMode = AppSettings.sanitizeThemeMode(this[Keys.THEME_MODE] ?: "SYSTEM")
     )
@@ -165,15 +171,16 @@ class SettingsRepository(private val context: Context) {
 
     val apiKeyFlow: Flow<String> = context.dataStore.data.map { p ->
         KeystoreCrypto.decrypt(p[Keys.API_KEY_ENC] ?: "")
-    }
+    }.flowOn(Dispatchers.IO)
 
     suspend fun getSettings(): AppSettings = settingsFlow.first()
 
     suspend fun getApiKey(): String = apiKeyFlow.first()
 
-    suspend fun saveApiKey(rawKey: String) {
+    suspend fun saveApiKey(rawKey: String) = withContext(Dispatchers.IO) {
         val encrypted = KeystoreCrypto.encrypt(rawKey.trim())
         context.dataStore.edit { it[Keys.API_KEY_ENC] = encrypted }
+        Unit
     }
 
     /**
@@ -233,6 +240,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.TTS_AUTO_PLAY] = sanitized.ttsAutoPlayDefault
             p[Keys.TTS_SPEECH_RATE] = sanitized.ttsSpeechRate
             p[Keys.SOUND_EFFECTS_ENABLED] = sanitized.soundEffectsEnabled
+            p[Keys.AUTO_CHECK_UPDATES] = sanitized.autoCheckUpdatesOnLaunch
             p[Keys.WIDGET_CARD_INDEX] = sanitized.widgetCardIndex
             p[Keys.THEME_MODE] = sanitized.themeMode
             result = sanitized

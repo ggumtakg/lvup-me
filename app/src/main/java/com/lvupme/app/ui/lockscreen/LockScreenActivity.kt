@@ -143,6 +143,7 @@ class LockScreenActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         isShowing = false
+        (application as LvUpMeApp).container.ttsHelper.stop()
     }
 
     private fun configureLockScreenFlags() {
@@ -247,6 +248,18 @@ private fun LockScreenCardContent(
                 if (advance) {
                     container.learningRepository.refreshWidget()
                 }
+            } else {
+                subject = null
+                unit = null
+                card = null
+                mcQuestion = null
+                choices = emptyList()
+                selectedChoice = null
+                quizAnswered = false
+                quizCorrect = false
+                quizWeakCleared = false
+                quizDailyGoalAchieved = null
+                showQuizPanel = false
             }
         }
     }

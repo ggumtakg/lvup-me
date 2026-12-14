@@ -4,6 +4,7 @@ import android.app.Application
 import com.lvupme.app.data.local.BackupManager
 import com.lvupme.app.data.local.LvUpDatabase
 import com.lvupme.app.data.local.SettingsRepository
+import com.lvupme.app.data.remote.AppUpdateManager
 import com.lvupme.app.data.remote.GeminiClient
 import com.lvupme.app.data.repository.LearningRepository
 import com.lvupme.app.domain.SoundEffectManager
@@ -32,6 +33,7 @@ class AppContainer(app: Application) {
     val backupManager: BackupManager = BackupManager(database, settingsRepository)
     val ttsHelper: TtsHelper by lazy { TtsHelper(app) }
     val soundEffectManager: SoundEffectManager = SoundEffectManager(app, settingsRepository, appScope)
+    val appUpdateManager: AppUpdateManager = AppUpdateManager(app, settingsRepository, appScope)
 }
 
 class LvUpMeApp : Application() {
@@ -42,6 +44,7 @@ class LvUpMeApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         NotificationHelper.createChannels(this)
+        container.appUpdateManager.checkForUpdatesOnStartupIfEnabled()
         // Use non-destructive KEEP policy on process startup so running workers/timers are never reset
         container.appScope.launch {
             val settings = container.settingsRepository.getSettings()

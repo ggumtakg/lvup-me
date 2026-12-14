@@ -155,11 +155,25 @@ class LearningRepository(
     fun observeCurriculumExpansionState(subjectId: Long): Flow<CurriculumExpansionUiState> =
         expansionStates.map { it[subjectId] ?: CurriculumExpansionUiState.Idle }
 
+    fun getCurriculumExpansionState(subjectId: Long): CurriculumExpansionUiState =
+        expansionStates.value[subjectId] ?: CurriculumExpansionUiState.Idle
+
     fun clearCurriculumExpansionState(subjectId: Long) {
         expansionStates.update { map ->
             if (map[subjectId] is CurriculumExpansionUiState.Loading) map else map - subjectId
         }
     }
+
+    fun clearAllCurriculumExpansionStates() {
+        expansionStates.value = emptyMap()
+    }
+
+    suspend fun <T> withExclusiveDataLock(block: suspend () -> T): T =
+        expansionMutex.withLock {
+            prefetchMutex.withLock {
+                block()
+            }
+        }
 
     /**
      * Launches curriculum expansion on appScope so screen rotation or dialog dismissal never
@@ -229,11 +243,14 @@ class LearningRepository(
         db.attemptDao().observeCountSince(startOfDay)
     }
 
-    fun observeStreakDays(): Flow<Int> = db.attemptDao().observeDistinctStudyDates().map { dateStrings ->
-        if (dateStrings.isEmpty()) return@map 0
+    fun observeStreakDays(): Flow<Int> = combine(
+        dateChangeFlow(),
+        db.attemptDao().observeDistinctStudyDates()
+    ) { today, dateStrings ->
+        if (dateStrings.isEmpty()) return@combine 0
         val days = dateStrings.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
         var streak = 0
-        var cursor = LocalDate.now()
+        var cursor = today
         if (cursor !in days) {
             cursor = cursor.minusDays(1)
         }
@@ -529,6 +546,7 @@ class LearningRepository(
     suspend fun setMainWidgetSubject(subjectId: Long) {
         db.subjectDao().setMainWidgetSubject(subjectId)
         settingsRepository.updateSettings { it.copy(widgetCardIndex = 0) }
+        syncLockScreenNotification(forcePostIfEnabled = false)
         refreshWidget()
     }
 
@@ -538,6 +556,7 @@ class LearningRepository(
     }
 
     suspend fun deleteSubject(subject: SubjectEntity) {
+        expansionStates.update { it - subject.id }
         val remainingEmpty = db.withTransaction {
             db.attemptDao().deleteBySubject(subject.id)
             db.subjectDao().delete(subject)
@@ -547,8 +566,10 @@ class LearningRepository(
             }
             remaining.isEmpty()
         }
-        if (remainingEmpty || subject.isMainForWidget) {
+        if (remainingEmpty) {
             NotificationHelper.cancelLockScreenCard(context)
+        } else {
+            syncLockScreenNotification(forcePostIfEnabled = false)
         }
         refreshWidget()
     }
@@ -1317,42 +1338,126 @@ class LearningRepository(
         session
     }
 
-    suspend fun getMainWidgetCard(advanceIndex: Boolean = false): Triple<SubjectEntity, CurriculumUnitEntity?, LearningCardEntity>? {
-        val mainSubject = db.subjectDao().getMainWidgetSubject()
-            ?: db.subjectDao().getAll().firstOrNull()
-            ?: return null
-        val units = db.curriculumDao().getUnits(mainSubject.id)
+    private fun computeWidgetCard(
+        mainSubject: SubjectEntity,
+        units: List<CurriculumUnitEntity>,
+        cards: List<LearningCardEntity>,
+        statesByCard: Map<Long, ReviewStateEntity>,
+        widgetCardIndex: Int,
+        advanceIndex: Boolean = false
+    ): Pair<Int, Triple<SubjectEntity, CurriculumUnitEntity?, LearningCardEntity>>? {
         val allDone = units.isNotEmpty() && units.all { it.status == UnitStatus.COMPLETED }
         val unlockedUnitIds = units.filter { it.status != UnitStatus.LOCKED }.mapTo(HashSet()) { it.id }
         val activeUnit = units.firstOrNull { it.status == UnitStatus.ACTIVE } ?: units.lastOrNull()
 
         val cardPool = if (allDone) {
-            val allUnlocked = db.cardDao().getBySubject(mainSubject.id).filter { it.unitId in unlockedUnitIds }
-            val states = db.reviewDao().getBySubject(mainSubject.id).associateBy { it.cardId }
+            val allUnlocked = cards.filter { it.unitId in unlockedUnitIds }
             val now = System.currentTimeMillis()
             allUnlocked.sortedWith(
-                compareByDescending<LearningCardEntity> { states[it.id]?.isWeak == true }
-                    .thenByDescending { (states[it.id]?.nextReviewAt ?: 0L) <= now }
-                    .thenBy { states[it.id]?.lastReviewedAt ?: 0L }
+                compareByDescending<LearningCardEntity> { statesByCard[it.id]?.isWeak == true }
+                    .thenByDescending { (statesByCard[it.id]?.nextReviewAt ?: 0L) <= now }
+                    .thenBy { statesByCard[it.id]?.lastReviewedAt ?: 0L }
                     .thenBy { it.id }
             )
         } else if (activeUnit != null) {
-            db.cardDao().getByUnit(activeUnit.id).ifEmpty {
-                db.cardDao().getBySubject(mainSubject.id).filter { it.unitId in unlockedUnitIds }
+            cards.filter { it.unitId == activeUnit.id }.ifEmpty {
+                cards.filter { it.unitId in unlockedUnitIds }
             }
         } else {
-            db.cardDao().getBySubject(mainSubject.id).filter { it.unitId in unlockedUnitIds }
+            cards.filter { it.unitId in unlockedUnitIds }
         }
         if (cardPool.isEmpty()) return null
 
         val idx = if (advanceIndex) {
-            settingsRepository.advanceWidgetCardIndex(cardPool.size)
+            ((widgetCardIndex + 1) % cardPool.size + cardPool.size) % cardPool.size
         } else {
-            settingsRepository.getSettings().widgetCardIndex % cardPool.size
+            ((widgetCardIndex % cardPool.size) + cardPool.size) % cardPool.size
         }
         val chosenCard = cardPool[idx]
         val displayUnit = units.firstOrNull { it.id == chosenCard.unitId } ?: activeUnit
-        return Triple(mainSubject, displayUnit, chosenCard)
+        return cardPool.size to Triple(mainSubject, displayUnit, chosenCard)
+    }
+
+    fun observeMainWidgetState(): Flow<Pair<Triple<SubjectEntity, CurriculumUnitEntity?, LearningCardEntity>?, com.lvupme.app.data.local.AppSettings>> {
+        return combine(
+            db.subjectDao().observeAll(),
+            db.curriculumDao().observeAll(),
+            db.cardDao().observeAll(),
+            db.reviewDao().observeAll(),
+            settingsRepository.settingsFlow
+        ) { subjects, allUnits, allCards, allStates, settings ->
+            val mainSubject = subjects.firstOrNull { it.isMainForWidget } ?: subjects.firstOrNull()
+            val triple = if (mainSubject == null) {
+                null
+            } else {
+                val units = allUnits.filter { it.subjectId == mainSubject.id }
+                val cards = allCards.filter { it.subjectId == mainSubject.id }
+                val states = allStates.filter { it.subjectId == mainSubject.id }.associateBy { it.cardId }
+                computeWidgetCard(
+                    mainSubject = mainSubject,
+                    units = units,
+                    cards = cards,
+                    statesByCard = states,
+                    widgetCardIndex = settings.widgetCardIndex
+                )?.second
+            }
+            triple to settings
+        }
+    }
+
+    suspend fun getMainWidgetCard(advanceIndex: Boolean = false): Triple<SubjectEntity, CurriculumUnitEntity?, LearningCardEntity>? {
+        val mainSubject = db.subjectDao().getMainWidgetSubject()
+            ?: db.subjectDao().getAll().firstOrNull()
+            ?: return null
+        val units = db.curriculumDao().getUnits(mainSubject.id)
+        val cards = db.cardDao().getBySubject(mainSubject.id)
+        val states = db.reviewDao().getBySubject(mainSubject.id).associateBy { it.cardId }
+        val currentSettings = settingsRepository.getSettings()
+        val initialComputed = computeWidgetCard(
+            mainSubject = mainSubject,
+            units = units,
+            cards = cards,
+            statesByCard = states,
+            widgetCardIndex = currentSettings.widgetCardIndex
+        ) ?: return null
+
+        if (!advanceIndex) return initialComputed.second
+
+        val newIdx = settingsRepository.advanceWidgetCardIndex(initialComputed.first)
+        return computeWidgetCard(
+            mainSubject = mainSubject,
+            units = units,
+            cards = cards,
+            statesByCard = states,
+            widgetCardIndex = newIdx
+        )?.second
+    }
+
+    suspend fun syncLockScreenNotification(forcePostIfEnabled: Boolean = false) {
+        val settings = settingsRepository.getSettings()
+        if (!settings.lockScreenNotifEnabled) {
+            NotificationHelper.cancelLockScreenCard(context)
+            return
+        }
+        val isActive = NotificationHelper.isLockScreenCardActive(context)
+        if (!forcePostIfEnabled && !isActive) return
+        val triple = getMainWidgetCard(advanceIndex = false)
+        if (triple == null) {
+            NotificationHelper.cancelLockScreenCard(context)
+            return
+        }
+        val (subject, _, card) = triple
+        NotificationHelper.showLockScreenCard(
+            context = context,
+            subjectId = subject.id,
+            subjectName = subject.name,
+            cardId = card.id,
+            cardTitle = card.title,
+            microSummary = card.microSummary,
+            exampleText = card.exampleText,
+            ongoing = settings.lockScreenOngoing,
+            silentUpdate = true
+        )
     }
 
     suspend fun refreshWidget() {

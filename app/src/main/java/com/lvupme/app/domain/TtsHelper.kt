@@ -23,14 +23,33 @@ class TtsHelper(context: Context) {
     private fun ensureInitialized() {
         if (tts != null || isInitializing) return
         isInitializing = true
-        tts = TextToSpeech(appContext) { status ->
-            isReady = (status == TextToSpeech.SUCCESS)
-            isInitializing = false
-            val pending = pendingSpeech
-            pendingSpeech = null
-            if (isReady && pending != null) {
+        var initFailedSynchronously = false
+        var createdEngine: TextToSpeech? = null
+        createdEngine = TextToSpeech(appContext) { status ->
+            val ok = (status == TextToSpeech.SUCCESS)
+            val pending: PendingSpeech?
+            synchronized(this@TtsHelper) {
+                isInitializing = false
+                isReady = ok
+                pending = pendingSpeech
+                pendingSpeech = null
+                if (!ok) {
+                    initFailedSynchronously = true
+                    runCatching { createdEngine?.shutdown() }
+                    if (tts === createdEngine) {
+                        tts = null
+                    }
+                }
+            }
+            if (ok && pending != null) {
                 speakInternal(pending.text, pending.localeTag, pending.speechRate)
             }
+        }
+        if (initFailedSynchronously) {
+            runCatching { createdEngine.shutdown() }
+            tts = null
+        } else {
+            tts = createdEngine
         }
     }
 

@@ -121,6 +121,13 @@ fun StudyScreen(
         onOpenExam(subjectId, targetUnitId)
     }
 
+    val openUnitsSheetSafely: () -> Unit = {
+        if (!vm.isAiRechecking) {
+            vm.flushPendingCommit()
+            showUnitsSheet = true
+        }
+    }
+
     val openExpansionSafely: () -> Unit = {
         if (!vm.isAiRechecking) {
             vm.flushPendingCommit()
@@ -139,9 +146,7 @@ fun StudyScreen(
     }
 
     LaunchedEffect(initialExtraPractice) {
-        if (initialExtraPractice) {
-            vm.applyExtraPracticeArg(true)
-        }
+        vm.applyExtraPracticeArg(initialExtraPractice)
     }
 
     val reviewRoundTotal = vm.effectiveReviewRoundTotal
@@ -210,7 +215,7 @@ fun StudyScreen(
                 },
                 actions = {
                     IconButton(
-                        onClick = { showUnitsSheet = true },
+                        onClick = openUnitsSheetSafely,
                         enabled = !vm.isAiRechecking
                     ) {
                         Icon(
@@ -260,7 +265,7 @@ fun StudyScreen(
                         containerColor = g.violetSoft,
                         borderColor = g.violet,
                         lipColor = g.violetLip,
-                        onClick = if (!vm.isAiRechecking) ({ showUnitsSheet = true }) else null
+                        onClick = if (!vm.isAiRechecking) openUnitsSheetSafely else null
                     ) {
                         Row(
                             modifier = Modifier
@@ -291,7 +296,7 @@ fun StudyScreen(
                         containerColor = g.emeraldSoft,
                         borderColor = g.emerald,
                         lipColor = g.emeraldLip,
-                        onClick = if (!vm.isAiRechecking) ({ showUnitsSheet = true }) else null
+                        onClick = if (!vm.isAiRechecking) openUnitsSheetSafely else null
                     ) {
                         Column(
                             modifier = Modifier
@@ -586,7 +591,7 @@ fun StudyScreen(
                             }
                             Spacer(Modifier.height(10.dp))
                             TactileButton(
-                                onClick = { showUnitsSheet = true },
+                                onClick = openUnitsSheetSafely,
                                 style = TactileStyle.VIOLET,
                                 height = 46.dp,
                                 modifier = Modifier.fillMaxWidth()
@@ -676,7 +681,7 @@ fun StudyScreen(
                             TactileButton(
                                 onClick = {
                                     if (vm.allUnitsCompleted) {
-                                        showUnitsSheet = true
+                                        openUnitsSheetSafely()
                                     } else {
                                         vm.switchToUnit(null)
                                     }

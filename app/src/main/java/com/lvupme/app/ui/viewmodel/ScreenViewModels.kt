@@ -269,6 +269,11 @@ class LevelTestViewModel(
             }
         }
     }
+
+    override fun onCleared() {
+        container.ttsHelper.stop()
+        super.onCleared()
+    }
 }
 
 private data class PendingStudyCommit(
@@ -411,6 +416,7 @@ class StudyViewModel(
     private var modeToken = 0L
     private var lastAppliedPinnedId: Long? = initialPinnedCardId
     private var lastAppliedFocusUnitId: Long? = initialFocusUnitId
+    private var lastAppliedExtraPractice: Boolean = initialContinueAfterComplete
     private var observedInitialUnits = false
 
     init {
@@ -501,7 +507,6 @@ class StudyViewModel(
         }
         cancelInFlightRecheck()
         lastAppliedPinnedId = cardId
-        lastAppliedFocusUnitId = null
         modeToken++
         focusUnitId = null
         resetReviewRoundState()
@@ -521,7 +526,6 @@ class StudyViewModel(
         cancelInFlightRecheck()
         modeToken++
         focusUnitId = unitId
-        lastAppliedFocusUnitId = unitId
         resetReviewRoundState()
         showUnitCompleteGate = false
         continueAfterUnitComplete = false
@@ -534,6 +538,8 @@ class StudyViewModel(
     }
 
     fun applyExtraPracticeArg(extra: Boolean) {
+        if (extra == lastAppliedExtraPractice) return
+        lastAppliedExtraPractice = extra
         if (!extra || continueAfterUnitComplete) return
         continueAfterUnitComplete = true
         if (showUnitCompleteGate) {
@@ -652,6 +658,7 @@ class StudyViewModel(
         theoryJob?.cancel()
         theoryJob = null
         showTheorySheet = false
+        container.ttsHelper.stop()
     }
 
     private fun applyReadiness(readiness: com.lvupme.app.data.repository.UnitReadiness) {
@@ -1037,6 +1044,7 @@ class StudyViewModel(
 
     override fun onCleared() {
         cancelInFlightRecheck()
+        container.ttsHelper.stop()
         // Flush any deferred pending commit on appScope so leaving the screen never drops the attempt
         val pending = pendingCommit
         pendingCommit = null
@@ -1135,6 +1143,7 @@ class ExamViewModel(
 
     fun cancelActiveExam() {
         if (isLoading) return
+        container.ttsHelper.stop()
         activeExamType = null
         activeExamTitle = ""
         questions = emptyList()
@@ -1145,6 +1154,11 @@ class ExamViewModel(
         ambiguousWrongQuestionNumbers.clear()
         activeChallengeUnitId = null
         errorMsg = null
+    }
+
+    override fun onCleared() {
+        container.ttsHelper.stop()
+        super.onCleared()
     }
 
     private fun observeCurriculumUnitChanges() {

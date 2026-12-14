@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,16 +48,20 @@ class LvUpWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val container = (context.applicationContext as LvUpMeApp).container
-        val cardTriple = runCatching { container.learningRepository.getMainWidgetCard(advanceIndex = false) }.getOrNull()
-        val settings = runCatching { container.settingsRepository.getSettings() }.getOrNull()
-        val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        val isDark = when (settings?.themeMode) {
-            "DARK" -> true
-            "LIGHT" -> false
-            else -> systemDark
-        }
+        val initialCard = runCatching { container.learningRepository.getMainWidgetCard(advanceIndex = false) }.getOrNull()
+        val initialSettings = runCatching { container.settingsRepository.getSettings() }
+            .getOrDefault(com.lvupme.app.data.local.AppSettings())
 
         provideContent {
+            val liveState by container.learningRepository.observeMainWidgetState()
+                .collectAsState(initial = initialCard to initialSettings)
+            val (cardTriple, settings) = liveState
+            val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            val isDark = when (settings.themeMode) {
+                "DARK" -> true
+                "LIGHT" -> false
+                else -> systemDark
+            }
             WidgetContent(context = context, cardTriple = cardTriple, isDark = isDark)
         }
     }

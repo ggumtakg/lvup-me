@@ -91,34 +91,55 @@ object WorkScheduler {
     }
 
     /**
-     * Uses exact OneTimeWorkRequest chaining so daily reminder time never drifts over days.
+     * Uses exact millisecond OneTimeWorkRequest chaining so daily reminder time never drifts or double-fires.
      */
-    fun syncDailyReminder(context: Context, settings: AppSettings, replaceExisting: Boolean = true) {
+    fun syncDailyReminder(
+        context: Context,
+        settings: AppSettings,
+        replaceExisting: Boolean = true,
+        fromTriggeredWorker: Boolean = false
+    ) {
         val wm = WorkManager.getInstance(context)
         if (settings.reminderEnabled) {
-            val delayMin = computeDelayMinutesUntil(settings.reminderHour, settings.reminderMinute)
+            val delayMs = computeDelayMillisUntil(
+                hour = settings.reminderHour,
+                minute = settings.reminderMinute,
+                fromTriggeredWorker = fromTriggeredWorker
+            )
             val req = OneTimeWorkRequestBuilder<ReminderWorker>()
-                .setInitialDelay(delayMin, TimeUnit.MINUTES)
+                .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
                 .build()
-            val policy = if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+            val policy = when {
+                fromTriggeredWorker -> ExistingWorkPolicy.APPEND_OR_REPLACE
+                replaceExisting -> ExistingWorkPolicy.REPLACE
+                else -> ExistingWorkPolicy.KEEP
+            }
             wm.enqueueUniqueWork(WORK_REMINDER, policy, req)
         } else {
             wm.cancelUniqueWork(WORK_REMINDER)
         }
     }
 
-    internal fun computeDelayMinutesUntil(
+    internal fun computeDelayMillisUntil(
         hour: Int,
         minute: Int,
-        now: LocalDateTime = LocalDateTime.now()
+        now: LocalDateTime = LocalDateTime.now(),
+        fromTriggeredWorker: Boolean = false
     ): Long {
         var target = now.withHour(hour.coerceIn(0, 23))
             .withMinute(minute.coerceIn(0, 59))
             .withSecond(0)
             .withNano(0)
-        if (!target.isAfter(now)) {
+        // If already at/past target, or if triggered slightly early (within 2 min) by ReminderWorker itself, schedule tomorrow
+        if (!target.isAfter(now) || (fromTriggeredWorker && Duration.between(now, target).toMinutes() < 2L)) {
             target = target.plusDays(1)
         }
-        return Duration.between(now, target).toMinutes().coerceAtLeast(1L)
+        return Duration.between(now, target).toMillis().coerceAtLeast(60_000L)
     }
+
+    internal fun computeDelayMinutesUntil(
+        hour: Int,
+        minute: Int,
+        now: LocalDateTime = LocalDateTime.now()
+    ): Long = (computeDelayMillisUntil(hour, minute, now) / 60_000L).coerceAtLeast(1L)
 }

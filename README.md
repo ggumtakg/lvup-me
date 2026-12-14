@@ -44,8 +44,9 @@ Gemini API를 활용해 원하는 과목의 레벨 테스트·커리큘럼·퀴�
   - 통계 탭에서 **오늘 학습량 · 연속 학습일 · 최근 정답률**, 과목별 진도율(탭하여 즉시 학습), 취약 개념 과목 필터, 시험 이력(`과목명 · 단원 · 응시 일시`)을 한눈에 확인할 수 있습니다.
 - **홈 위젯 & 잠금화면 집중 모드**
   - 메인 과목 1개를 지정해 **홈 화면 Glance 위젯**, **잠금화면 알림 카드**, **전용 잠금화면 학습 화면**(화면 켜짐 3분 간격 자동 순환 + 미니 퀴즈)에서 바로 복습할 수 있습니다.
-- **로컬 우선 설계 & 보안**
+- **로컬 우선 설계 · 보안 · 인앱 자동 업데이트**
   - Gemini API 키는 사용자가 앱 **설정**에서 직접 입력하며, **Android Keystore (AES-256-GCM)**로 기기 내부에만 암호화 저장됩니다.
+  - 앱 실행 시(자동 확인 켜기/끄기 지원) 또는 **설정 → 앱 버전 & 최신 업데이트**에서 GitHub 공식 릴리즈 최신 버전을 확인하고, 변경 내역 조회·진행률 다운로드·APK 설치까지 앱 안에서 바로 완료할 수 있습니다.
   - Wi-Fi 환경 백그라운드 프리페치, TTS 자동 발음/속도 조절, 다크/라이트/시스템 테마 전환, **JSON 학습 데이터 백업/복원(복원 전 확인 안내)**을 지원합니다.
 
 ---
@@ -56,8 +57,8 @@ Gemini API를 활용해 원하는 과목의 레벨 테스트·커리큘럼·퀴�
 | --- | --- |
 | Language & UI | Kotlin, Jetpack Compose, Material 3 (Custom Gamified Components) |
 | Database & Storage | Room (SQLite), DataStore Preferences, Android Keystore (`AES/GCM/NoPadding`) |
-| Background & Widget | WorkManager, Jetpack Glance (`AppWidget`), Foreground Service & BroadcastReceiver |
-| AI & Network | Gemini REST API (`v1beta`), OkHttp, Kotlinx Serialization |
+| Background & Widget | WorkManager, Jetpack Glance (`AppWidget`), Foreground Service, BroadcastReceiver, `FileProvider` |
+| AI & Network | Gemini REST API (`v1beta`), GitHub Releases API, OkHttp, Kotlinx Serialization |
 | Audio & Speech | Android `SoundPool` (10종 커스텀 WAV 효과음), Android `TextToSpeech` |
 | Minimum / Target SDK | `minSdk 26` (Android 8.0) / `compileSdk 35` / `targetSdk 35` (Android 15) |
 
@@ -71,13 +72,13 @@ app/src/main/java/com/lvupme/app/
 ├── MainActivity.kt   # 단일 Activity 호스트 및 딥링크 라우팅
 ├── data/
 │   ├── local/        # Room Entity, DAO, Database, KeystoreCrypto, SettingsRepository, BackupManager
-│   ├── remote/       # GeminiClient, AiDtos, GeminiResponseParser
+│   ├── remote/       # GeminiClient, AppUpdateManager, AiDtos, GeminiResponseParser
 │   └── repository/   # LearningRepository (커리큘럼·퀴즈·시험·약점 보강 오케스트레이션)
 ├── domain/           # SrsScheduler, AnswerGrader, SoundEffectManager, TtsHelper
 ├── lockscreen/       # LockScreenService, BootReceiver
 ├── notification/     # NotificationHelper, NotificationActionReceiver
 ├── ui/
-│   ├── components/   # 공용 UI 컴포넌트 (CurriculumUnitsBottomSheet, CurriculumExpansionDialog, ExamWrongAnswersSheet, UnitTheorySheet)
+│   ├── components/   # 공용 UI 컴포넌트 (UpdateAvailableDialog, CurriculumUnitsBottomSheet, CurriculumExpansionDialog 등)
 │   ├── home/         # 홈 대시보드 (일일 퀘스트, 과목 카드, 메인 과목 지정)
 │   ├── onboarding/   # AI 온보딩 채팅, 레벨 테스트
 │   ├── study/        # 퀴즈 학습 루프 (객관식/단답형, 힌트/해설, TTS)
@@ -125,7 +126,7 @@ keyPassword=YOUR_KEY_PASSWORD
 
 ## 설치 및 초기 설정
 
-1. [GitHub Releases](https://github.com/ggumtakg/lvup-me/releases)에서 최신 Release APK(`LvUpMe-v1.5.0-release.apk`)를 다운로드해 Android 기기에 설치합니다.
+1. [GitHub Releases](https://github.com/ggumtakg/lvup-me/releases)에서 최신 Release APK(`LvUpMe-v1.6.0-release.apk`)를 다운로드해 Android 기기에 설치합니다(v1.6.0부터는 이후 새 버전 출시 시 앱 내부에서 바로 다운로드·설치 가능).
 2. 앱 실행 후 **설정 → Gemini API 설정**에서 본인의 API 키를 입력하고 **모델 목록 불러오기**로 사용할 모델(예: `gemini-2.5-flash`)을 선택합니다.
 3. 홈 화면의 **새 과목 추가**를 눌러 AI와 함께 첫 학습 커리큘럼을 생성합니다.
 

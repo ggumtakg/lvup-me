@@ -100,6 +100,7 @@ class CoreUtilsTest {
         val legacySettingsJson = """{"geminiModel":"gemini-2.5-flash","dailyGoalQuestions":20}"""
         val parsed = json.decodeFromString<AppSettings>(legacySettingsJson)
         assertTrue("Legacy backup without soundEffectsEnabled should default to true", parsed.soundEffectsEnabled)
+        assertTrue("Legacy backup without autoCheckUpdatesOnLaunch should default to true", parsed.autoCheckUpdatesOnLaunch)
         assertEquals(20, parsed.dailyGoalQuestions)
     }
 
@@ -110,5 +111,98 @@ class CoreUtilsTest {
         assertFalse(defaultOutcome.weakCleared)
         assertFalse(defaultOutcome.dailyGoalAchieved)
         assertFalse(defaultOutcome.reinforcementCreated)
+    }
+
+    @Test
+    fun reminderTriggeredSlightlyEarlySchedulesNextDayInsteadOfDoubleFiring() {
+        // Triggered 15 seconds before 20:00 by WorkManager flex/batching
+        val slightlyEarly = LocalDateTime.of(2026, 11, 23, 19, 59, 45)
+        val delayFromWorkerMs = WorkScheduler.computeDelayMillisUntil(
+            hour = 20,
+            minute = 0,
+            now = slightlyEarly,
+            fromTriggeredWorker = true
+        )
+        // Must schedule ~24h + 15s later (>= 23h), never 60_000ms (1 min)
+        assertTrue("Expected ~24h delay, got $delayFromWorkerMs", delayFromWorkerMs > 23L * 3_600_000L)
+
+        // Manual reschedule by user at 19:50 should still schedule today (10 minutes)
+        val tenMinBefore = LocalDateTime.of(2026, 11, 23, 19, 50, 0)
+        val manualDelayMs = WorkScheduler.computeDelayMillisUntil(
+            hour = 20,
+            minute = 0,
+            now = tenMinBefore,
+            fromTriggeredWorker = false
+        )
+        assertEquals(10L * 60_000L, manualDelayMs)
+    }
+
+    @Test
+    fun appUpdateSemanticVersionAndTrustedGithubUrlValidation() {
+        assertEquals("1.6.0", AppUpdateManager.normalizeVersion("v1.6.0"))
+        assertEquals("1.6.0", AppUpdateManager.normalizeVersion(" V1.6.0-beta1 "))
+        assertEquals("", AppUpdateManager.normalizeVersion("not-a-version"))
+
+        assertTrue(AppUpdateManager.compareSemanticVersions("v1.6.0", "1.5.0") > 0)
+        assertTrue(AppUpdateManager.compareSemanticVersions("1.10.0", "1.9.9") > 0)
+        assertEquals(0, AppUpdateManager.compareSemanticVersions("v1.6.0", "1.6.0"))
+        assertEquals(0, AppUpdateManager.compareSemanticVersions("1.6", "1.6.0"))
+        assertTrue(AppUpdateManager.compareSemanticVersions("1.5.0", "1.6.0") < 0)
+
+        assertTrue(
+            AppUpdateManager.isTrustedGithubDownloadUrl(
+                "https://github.com/ggumtakg/lvup-me/releases/download/v1.6.0/LvUpMe-v1.6.0-release.apk"
+            )
+        )
+        assertTrue(
+            AppUpdateManager.isTrustedGithubDownloadUrl(
+                "https://objects.githubusercontent.com/github-production-release-asset/123/LvUpMe.apk"
+            )
+        )
+        assertFalse(
+            AppUpdateManager.isTrustedGithubDownloadUrl(
+                "http://github.com/ggumtakg/lvup-me/releases/download/v1.6.0/LvUpMe.apk"
+            )
+        )
+        assertFalse(
+            AppUpdateManager.isTrustedGithubDownloadUrl(
+                "https://evil-github.com/ggumtakg/lvup-me/LvUpMe.apk"
+            )
+        )
+        assertFalse(
+            AppUpdateManager.isTrustedGithubWebUrl(
+                "https://evil-githubusercontent.com/releases"
+            )
+        )
+        assertTrue(
+            AppUpdateManager.isTrustedGithubWebUrl(
+                "https://github.com/ggumtakg/lvup-me/releases/tag/v1.6.0"
+            )
+        )
+
+        val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
+        val sampleRelease = """
+            {
+              "tag_name": "v1.6.0",
+              "name": "LvUp Me v1.6.0",
+              "body": "- 최신 버전 자동/수동 업데이트 지원",
+              "html_url": "https://github.com/ggumtakg/lvup-me/releases/tag/v1.6.0",
+              "draft": false,
+              "prerelease": false,
+              "assets": [
+                {
+                  "name": "LvUpMe-v1.6.0-release.apk",
+                  "browser_download_url": "https://github.com/ggumtakg/lvup-me/releases/download/v1.6.0/LvUpMe-v1.6.0-release.apk",
+                  "size": 19500000,
+                  "content_type": "application/vnd.android.package-archive"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedRelease = json.decodeFromString<GitHubReleaseDto>(sampleRelease)
+        assertEquals("v1.6.0", parsedRelease.tagName)
+        assertEquals(1, parsedRelease.assets.size)
+        assertEquals("LvUpMe-v1.6.0-release.apk", parsedRelease.assets.first().name)
+        assertEquals("18.6 MB", AppUpdateManager.formatMegabytes(19_500_000L))
     }
 }

@@ -24,6 +24,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -93,13 +95,59 @@ fun LvUpNavGraph(
     val currentRoute = navBackStackEntry?.destination?.route
     val showBottomBar = currentRoute in listOf(Routes.HOME, Routes.STATS, Routes.SETTINGS)
 
-    LaunchedEffect(deepLinkSubjectId, deepLinkCardId) {
-        if (deepLinkSubjectId != null && deepLinkSubjectId > 0L) {
-            navController.navigate(Routes.study(deepLinkSubjectId, deepLinkCardId ?: -1L)) {
-                popUpTo(Routes.HOME) { inclusive = false }
+    val navigateToTopLevelTab: (String) -> Unit = { targetRoute ->
+        val activeRoute = navController.currentDestination?.route
+        if (activeRoute != targetRoute) {
+            if (targetRoute == Routes.HOME) {
+                val popped = navController.popBackStack(Routes.HOME, inclusive = false)
+                if (!popped) {
+                    navController.navigate(Routes.HOME) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            inclusive = true
+                        }
+                        launchSingleTop = true
+                    }
+                }
+            } else {
+                navController.navigate(targetRoute) {
+                    popUpTo(Routes.HOME) {
+                        inclusive = false
+                    }
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
+
+    val safePopBack: (NavBackStackEntry) -> Unit = { entry ->
+        if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            navController.previousBackStackEntry != null
+        ) {
+            navController.popBackStack()
+        }
+    }
+
+    val safeNavigate: (NavBackStackEntry, String) -> Unit = { fromEntry, route ->
+        if (fromEntry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            navController.navigate(route) {
                 launchSingleTop = true
             }
-            onDeepLinkConsumed()
+        }
+    }
+
+    LaunchedEffect(deepLinkSubjectId, deepLinkCardId) {
+        if (deepLinkSubjectId != null && deepLinkSubjectId > 0L) {
+            try {
+                val exists = container.database.subjectDao().getById(deepLinkSubjectId) != null
+                if (exists) {
+                    navController.navigate(Routes.study(deepLinkSubjectId, deepLinkCardId ?: -1L)) {
+                        popUpTo(Routes.HOME) { inclusive = false }
+                        launchSingleTop = true
+                    }
+                }
+            } finally {
+                onDeepLinkConsumed()
+            }
         }
     }
 
@@ -127,39 +175,21 @@ fun LvUpNavGraph(
                         ) {
                         NavigationBarItem(
                             selected = currentRoute == Routes.HOME,
-                            onClick = {
-                                navController.navigate(Routes.HOME) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateToTopLevelTab(Routes.HOME) },
                             colors = navItemColors,
                             icon = { Icon(Icons.Default.Home, contentDescription = "홈") },
                             label = { Text("홈", fontWeight = FontWeight.Bold) }
                         )
                         NavigationBarItem(
                             selected = currentRoute == Routes.STATS,
-                            onClick = {
-                                navController.navigate(Routes.STATS) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateToTopLevelTab(Routes.STATS) },
                             colors = navItemColors,
                             icon = { Icon(Icons.Default.BarChart, contentDescription = "통계") },
                             label = { Text("통계", fontWeight = FontWeight.Bold) }
                         )
                         NavigationBarItem(
                             selected = currentRoute == Routes.SETTINGS,
-                            onClick = {
-                                navController.navigate(Routes.SETTINGS) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateToTopLevelTab(Routes.SETTINGS) },
                             colors = navItemColors,
                             icon = { Icon(Icons.Default.Settings, contentDescription = "설정") },
                             label = { Text("설정", fontWeight = FontWeight.Bold) }
@@ -174,44 +204,40 @@ fun LvUpNavGraph(
             startDestination = Routes.HOME,
             modifier = Modifier.padding(innerPadding)
         ) {
-            composable(Routes.HOME) {
+            composable(Routes.HOME) { entry ->
                 HomeScreen(
                     container = container,
-                    onAddSubject = { navController.navigate(Routes.ONBOARDING_CHAT) },
+                    onAddSubject = { safeNavigate(entry, Routes.ONBOARDING_CHAT) },
                     onOpenStudy = { id, unitId ->
-                        navController.navigate(Routes.study(id, unitId = unitId ?: -1L))
+                        safeNavigate(entry, Routes.study(id, unitId = unitId ?: -1L))
                     },
                     onOpenExam = { id, unitId ->
-                        navController.navigate(Routes.exam(id, unitId = unitId ?: -1L))
+                        safeNavigate(entry, Routes.exam(id, unitId = unitId ?: -1L))
                     },
-                    onOpenSettings = { navController.navigate(Routes.SETTINGS) }
+                    onOpenSettings = { navigateToTopLevelTab(Routes.SETTINGS) }
                 )
             }
-            composable(Routes.STATS) {
+            composable(Routes.STATS) { entry ->
                 StatsScreen(
                     container = container,
                     onPracticeWeakCard = { subjectId, cardId ->
-                        navController.navigate(Routes.study(subjectId, cardId))
+                        safeNavigate(entry, Routes.study(subjectId, cardId))
                     },
                     onOpenStudy = { subjectId ->
-                        navController.navigate(Routes.study(subjectId))
+                        safeNavigate(entry, Routes.study(subjectId))
                     }
                 )
             }
             composable(Routes.SETTINGS) {
                 SettingsScreen(container = container)
             }
-            composable(Routes.ONBOARDING_CHAT) {
+            composable(Routes.ONBOARDING_CHAT) { entry ->
                 OnboardingChatScreen(
                     container = container,
-                    onBack = { navController.popBackStack() },
-                    onOpenSettings = {
-                        navController.navigate(Routes.SETTINGS) {
-                            launchSingleTop = true
-                        }
-                    },
+                    onBack = { safePopBack(entry) },
+                    onOpenSettings = { navigateToTopLevelTab(Routes.SETTINGS) },
                     onProceedToLevelTest = { proposal ->
-                        navController.navigate(Routes.levelTest(proposal))
+                        safeNavigate(entry, Routes.levelTest(proposal))
                     }
                 )
             }
@@ -221,15 +247,22 @@ fun LvUpNavGraph(
             ) { entry ->
                 val proposal = Routes.parseProposal(entry.arguments?.getString("proposalJson"))
                 if (proposal == null) {
-                    LaunchedEffect(Unit) { navController.popBackStack() }
+                    LaunchedEffect(Unit) {
+                        if (navController.previousBackStackEntry != null) {
+                            navController.popBackStack()
+                        }
+                    }
                 } else {
                     LevelTestScreen(
                         container = container,
                         proposal = proposal,
-                        onBack = { navController.popBackStack() },
+                        onBack = { safePopBack(entry) },
                         onFinished = { newSubjectId ->
-                            navController.navigate(Routes.study(newSubjectId)) {
-                                popUpTo(Routes.HOME) { inclusive = false }
+                            if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                navController.navigate(Routes.study(newSubjectId)) {
+                                    popUpTo(Routes.HOME) { inclusive = false }
+                                    launchSingleTop = true
+                                }
                             }
                         }
                     )
@@ -254,9 +287,9 @@ fun LvUpNavGraph(
                     initialPinnedCardId = cardId,
                     initialFocusUnitId = unitId,
                     initialExtraPractice = extraPractice,
-                    onBack = { navController.popBackStack() },
+                    onBack = { safePopBack(entry) },
                     onOpenExam = { id, targetUnitId ->
-                        navController.navigate(Routes.exam(id, unitId = targetUnitId ?: -1L))
+                        safeNavigate(entry, Routes.exam(id, unitId = targetUnitId ?: -1L))
                     }
                 )
             }
@@ -273,12 +306,15 @@ fun LvUpNavGraph(
                     container = container,
                     subjectId = subjectId,
                     initialUnitId = unitId,
-                    onBack = { navController.popBackStack() },
+                    onBack = { safePopBack(entry) },
                     onGoStudy = { id, targetUnitId, extraPractice ->
-                        navController.navigate(
-                            Routes.study(id, unitId = targetUnitId ?: -1L, extraPractice = extraPractice)
-                        ) {
-                            popUpTo(Routes.HOME) { inclusive = false }
+                        if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            navController.navigate(
+                                Routes.study(id, unitId = targetUnitId ?: -1L, extraPractice = extraPractice)
+                            ) {
+                                popUpTo(Routes.HOME) { inclusive = false }
+                                launchSingleTop = true
+                            }
                         }
                     }
                 )

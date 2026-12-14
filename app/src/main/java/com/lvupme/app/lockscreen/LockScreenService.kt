@@ -66,6 +66,8 @@ class LockScreenService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Must invoke startForeground on EVERY startForegroundService() call (Android 8-15 FGS timeout contract)
+        startForegroundCompat()
         return START_STICKY
     }
 
@@ -135,7 +137,10 @@ class LockScreenService : Service() {
 
     private fun handleScreenOn() {
         if (LockScreenActivity.isShowing) return
-        if (!Settings.canDrawOverlays(this)) return
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return
+        }
 
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         if (!km.isKeyguardLocked) return

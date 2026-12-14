@@ -430,7 +430,10 @@ fun ExamScreen(
                                         val keepCompletedUnit = vm.lastExamWasRetake ||
                                             (res.examType == ExamType.ADVANCED_CHALLENGE && vm.isRetakeCompletedUnit)
                                         val targetUnitForStudy = if (keepCompletedUnit) vm.activeUnit?.id else null
-                                        val extraPractice = !res.passed && !keepCompletedUnit
+                                        val extraPractice = !res.passed &&
+                                            !keepCompletedUnit &&
+                                            res.examType == ExamType.UNIT_CHECKPOINT &&
+                                            vm.unitReadiness >= 1f
                                         onGoStudy(subjectId, targetUnitForStudy, extraPractice)
                                     },
                                     style = if (res.passed) TactileStyle.EMERALD else TactileStyle.SKY,

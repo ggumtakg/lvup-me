@@ -68,6 +68,13 @@ object NotificationHelper {
         }
     }
 
+    fun isLockScreenCardActive(context: Context): Boolean {
+        return runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.activeNotifications.any { it.id == NOTIF_ID_LOCKSCREEN }
+        }.getOrDefault(false)
+    }
+
     fun showLockScreenCard(
         context: Context,
         subjectId: Long,

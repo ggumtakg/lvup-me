@@ -68,6 +68,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lvupme.app.AppContainer
 import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.CurriculumUnitEntity
@@ -86,6 +88,7 @@ import com.lvupme.app.ui.theme.TactileButton
 import com.lvupme.app.ui.theme.TactileStyle
 import com.lvupme.app.ui.theme.game
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,9 +109,14 @@ fun HomeScreen(
     val todayCount by repo.observeTodayCount().collectAsState(initial = 0)
     val streakDays by repo.observeStreakDays().collectAsState(initial = 0)
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
-    val apiKey by container.settingsRepository.apiKeyFlow.collectAsState(initial = "")
+    val apiKeyState by remember {
+        container.settingsRepository.apiKeyFlow.map<String, String?> { it }
+    }.collectAsState(initial = null)
 
     var hasNotifPerm by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        hasNotifPerm = NotificationHelper.hasNotificationPermission(context)
+    }
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> hasNotifPerm = granted }
@@ -119,10 +127,21 @@ fun HomeScreen(
     var showApiKeyGuideDialog by remember { mutableStateOf(false) }
 
     val addSubjectSafely: () -> Unit = {
-        if (apiKey.isBlank()) {
-            showApiKeyGuideDialog = true
+        val loadedKey = apiKeyState
+        if (loadedKey != null) {
+            if (loadedKey.isBlank()) {
+                showApiKeyGuideDialog = true
+            } else {
+                onAddSubject()
+            }
         } else {
-            onAddSubject()
+            scope.launch {
+                if (container.settingsRepository.getApiKey().isBlank()) {
+                    showApiKeyGuideDialog = true
+                } else {
+                    onAddSubject()
+                }
+            }
         }
     }
     var theoryTarget by remember { mutableStateOf<Pair<SubjectEntity, Long?>?>(null) }
@@ -138,6 +157,7 @@ fun HomeScreen(
         theoryTarget = targetSubject to unitId
     }
     val closeTheory: () -> Unit = {
+        container.ttsHelper.stop()
         theoryTarget = null
         theoryUnit = null
         theoryCards = null
@@ -226,7 +246,7 @@ fun HomeScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (apiKey.isBlank()) {
+            if (apiKeyState != null && apiKeyState!!.isBlank()) {
                 item {
                     GamifiedCard(
                         containerColor = g.coralSoft,

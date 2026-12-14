@@ -66,7 +66,7 @@ fun CurriculumExpansionDialog(
     val repo = container.learningRepository
     val uiState by remember(subjectId) {
         repo.observeCurriculumExpansionState(subjectId)
-    }.collectAsState(initial = CurriculumExpansionUiState.Idle)
+    }.collectAsState(initial = remember(subjectId) { repo.getCurriculumExpansionState(subjectId) })
     var playedSuccessSound by rememberSaveable(subjectId) { mutableStateOf(false) }
 
     LaunchedEffect(uiState) {
@@ -77,7 +77,7 @@ fun CurriculumExpansionDialog(
                     container.soundEffectManager.playExamResult(passed = true)
                 }
             }
-            is CurriculumExpansionUiState.Loading, is CurriculumExpansionUiState.Idle -> {
+            is CurriculumExpansionUiState.Loading -> {
                 playedSuccessSound = false
             }
             else -> Unit

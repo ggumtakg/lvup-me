@@ -156,13 +156,15 @@ class GeminiClient(
     private suspend inline fun <reified T> requestJson(
         systemPrompt: String,
         contents: List<ContentObj>,
-        temperature: Double = 0.4
+        temperature: Double = 0.4,
+        overrideApiKey: String? = null,
+        overrideModel: String? = null
     ): T = withContext(Dispatchers.IO) {
-        val apiKey = settingsRepository.getApiKey()
+        val apiKey = (overrideApiKey?.trim()?.takeIf { it.isNotEmpty() }) ?: settingsRepository.getApiKey()
         if (apiKey.isBlank()) {
             throw GeminiApiException("Gemini API 키가 설정되지 않았습니다. 설정 탭에서 API 키를 입력해 주세요.", httpCode = 401)
         }
-        val model = AppSettings.sanitizeModel(settingsRepository.getSettings().geminiModel)
+        val model = AppSettings.sanitizeModel(overrideModel ?: settingsRepository.getSettings().geminiModel)
         val url = "https://generativelanguage.googleapis.com".toHttpUrl()
             .newBuilder()
             .addPathSegment("v1beta")
@@ -199,15 +201,19 @@ class GeminiClient(
     private suspend inline fun <reified T> requestJson(
         systemPrompt: String,
         userPrompt: String,
-        temperature: Double = 0.4
+        temperature: Double = 0.4,
+        overrideApiKey: String? = null,
+        overrideModel: String? = null
     ): T = requestJson(
         systemPrompt = systemPrompt,
         contents = listOf(ContentObj(role = "user", parts = listOf(PartObj(text = userPrompt)))),
-        temperature = temperature
+        temperature = temperature,
+        overrideApiKey = overrideApiKey,
+        overrideModel = overrideModel
     )
 
-    suspend fun listAvailableModels(): List<GeminiModelInfo> = withContext(Dispatchers.IO) {
-        val apiKey = settingsRepository.getApiKey()
+    suspend fun listAvailableModels(overrideApiKey: String? = null): List<GeminiModelInfo> = withContext(Dispatchers.IO) {
+        val apiKey = (overrideApiKey?.trim()?.takeIf { it.isNotEmpty() }) ?: settingsRepository.getApiKey()
         if (apiKey.isBlank()) {
             throw GeminiApiException("먼저 Gemini API 키를 입력해 주세요.", httpCode = 401)
         }
@@ -253,10 +259,12 @@ class GeminiClient(
             )
     }
 
-    suspend fun testConnection(): String {
+    suspend fun testConnection(overrideApiKey: String? = null, overrideModel: String? = null): String {
         val res = requestJson<PingDto>(
             systemPrompt = "Return valid JSON {\"status\":\"ok\",\"message\":\"연결 성공\"}",
-            userPrompt = "Ping"
+            userPrompt = "Ping",
+            overrideApiKey = overrideApiKey,
+            overrideModel = overrideModel
         )
         return res.message.ifBlank { "Gemini API 연결 성공!" }
     }
