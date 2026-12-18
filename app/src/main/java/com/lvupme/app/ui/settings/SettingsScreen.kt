@@ -98,7 +98,6 @@ import com.lvupme.app.lockscreen.LockScreenService
 import com.lvupme.app.notification.NotificationHelper
 import com.lvupme.app.ui.components.TappableTtsText
 import com.lvupme.app.ui.lockscreen.LockScreenActivity
-import com.lvupme.app.ui.theme.ChunkyProgressBar
 import com.lvupme.app.ui.theme.GamePillBadge
 import com.lvupme.app.ui.theme.GamifiedCard
 import com.lvupme.app.ui.theme.TactileButton
@@ -369,11 +368,15 @@ fun SettingsScreen(
     ) { innerPadding ->
         if (selectedCategory == null) {
             // Phone-style Categorized Settings Hub
-            val updateAvailable = updateState is UpdateUiState.Available || updateState is UpdateUiState.ReadyToInstall
+            val updateAvailable = updateState is UpdateUiState.Available ||
+                (updateState is UpdateUiState.Error && (updateState as UpdateUiState.Error).fallbackInfo != null)
             val updateSubtitle = when (val s = updateState) {
                 is UpdateUiState.Available -> "새 버전 v${s.info.latestVersion} 업데이트 가능!"
-                is UpdateUiState.ReadyToInstall -> "v${s.info.latestVersion} 다운로드 완료 · 설치 대기"
-                is UpdateUiState.Downloading -> "v${s.info.latestVersion} 다운로드 중..."
+                is UpdateUiState.Error -> if (s.fallbackInfo != null) {
+                    "새 버전 v${s.fallbackInfo.latestVersion} 업데이트 가능!"
+                } else {
+                    "현재 v${updateManager.currentVersionName} (빌드 ${updateManager.currentVersionCode})"
+                }
                 is UpdateUiState.UpToDate -> "현재 v${updateManager.currentVersionName} · 최신 버전 사용 중"
                 else -> "현재 v${updateManager.currentVersionName} (빌드 ${updateManager.currentVersionCode})"
             }
@@ -1286,8 +1289,7 @@ fun SettingsScreen(
                                     }
                                     val (badgeText, badgeBg, badgeFg) = when (updateState) {
                                         is UpdateUiState.UpToDate -> Triple("최신 버전", g.emeraldSoft, g.emerald)
-                                        is UpdateUiState.Available, is UpdateUiState.ReadyToInstall -> Triple("업데이트 가능", g.goldSoft, g.gold)
-                                        is UpdateUiState.Downloading -> Triple("다운로드 중", g.skySoft, g.sky)
+                                        is UpdateUiState.Available -> Triple("업데이트 가능", g.goldSoft, g.gold)
                                         is UpdateUiState.Checking -> Triple("확인 중", g.skySoft, g.sky)
                                         is UpdateUiState.Error -> Triple("확인 필요", g.coralSoft, g.coral)
                                         is UpdateUiState.Idle -> Triple("v${updateManager.currentVersionName}", g.subtleSurface, MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1381,83 +1383,37 @@ fun SettingsScreen(
                                         }
                                         Spacer(Modifier.height(10.dp))
                                         TactileButton(
-                                            onClick = { updateManager.downloadAndInstall(context, s.info) },
+                                            onClick = { updateManager.openApkDownloadInBrowser(context, s.info) },
                                             style = TactileStyle.EMERALD,
                                             height = 46.dp,
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Text("최신 버전 다운로드 및 설치", fontWeight = FontWeight.ExtraBold)
+                                            Text("공식 APK 다운로드 (브라우저)", fontWeight = FontWeight.ExtraBold)
                                         }
-                                        TextButton(
-                                            onClick = { updateManager.openUpdateDialogIfAvailable() },
-                                            modifier = Modifier.align(Alignment.End)
-                                        ) {
-                                            Text("변경 내역 자세히 보기", fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-
-                                    is UpdateUiState.Downloading -> {
-                                        val pct = (s.progress * 100f).toInt()
-                                        val downStr = AppUpdateManager.formatMegabytes(s.downloadedBytes)
-                                        val totalStr = if (s.totalBytes > 0L) {
-                                            " / ${AppUpdateManager.formatMegabytes(s.totalBytes)}"
-                                        } else ""
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            "브라우저에서 다운로드가 완료되면 상단 알림의 파일을 눌러 업데이트를 설치해 주세요.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.End
                                         ) {
-                                            Text(
-                                                "v${s.info.latestVersion} 다운로드 중...",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = g.sky
-                                            )
-                                            Text(
-                                                "$pct% ($downStr$totalStr)",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = g.sky
-                                            )
-                                        }
-                                        Spacer(Modifier.height(8.dp))
-                                        ChunkyProgressBar(
-                                            progress = s.progress,
-                                            fillColor = g.sky,
-                                            height = 12.dp
-                                        )
-                                        Spacer(Modifier.height(10.dp))
-                                        TactileButton(
-                                            onClick = { updateManager.cancelDownload() },
-                                            style = TactileStyle.NEUTRAL,
-                                            height = 42.dp,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text("다운로드 취소", fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-
-                                    is UpdateUiState.ReadyToInstall -> {
-                                        Text(
-                                            if (s.needsInstallPermission) {
-                                                "v${s.info.latestVersion} 다운로드 완료! '출처를 알 수 없는 앱 설치' 권한을 허용하면 바로 설치 화면이 열립니다."
-                                            } else {
-                                                "v${s.info.latestVersion} 다운로드 완료! 아래 버튼을 눌러 업데이트를 설치해 주세요."
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (s.needsInstallPermission) g.gold else g.emerald,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Spacer(Modifier.height(10.dp))
-                                        TactileButton(
-                                            onClick = { updateManager.installDownloadedApk(context, s.info, s.apkFile) },
-                                            style = if (s.needsInstallPermission) TactileStyle.GOLD else TactileStyle.EMERALD,
-                                            height = 46.dp,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                if (s.needsInstallPermission) "설치 권한 허용하고 설치하기" else "지금 업데이트 설치하기",
-                                                fontWeight = FontWeight.ExtraBold
-                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    if (!updateManager.openReleasePageInBrowser(context, s.info.htmlUrl)) {
+                                                        postStatus("브라우저를 열 수 없습니다. 기본 브라우저 앱을 확인해 주세요.")
+                                                    }
+                                                }
+                                            ) {
+                                                Text("GitHub 릴리즈 페이지", fontWeight = FontWeight.Bold)
+                                            }
+                                            TextButton(
+                                                onClick = { updateManager.openUpdateDialogIfAvailable() }
+                                            ) {
+                                                Text("변경 내역 자세히 보기", fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
 
@@ -1473,7 +1429,7 @@ fun SettingsScreen(
                                             TactileButton(
                                                 onClick = {
                                                     if (s.fallbackInfo != null) {
-                                                        updateManager.downloadAndInstall(context, s.fallbackInfo)
+                                                        updateManager.openApkDownloadInBrowser(context, s.fallbackInfo)
                                                     } else {
                                                         updateManager.checkForUpdatesManual()
                                                     }
@@ -1486,16 +1442,27 @@ fun SettingsScreen(
                                             }
                                             TactileButton(
                                                 onClick = {
-                                                    updateManager.openReleasePageInBrowser(
+                                                    val ok = updateManager.openReleasePageInBrowser(
                                                         context,
                                                         s.fallbackInfo?.htmlUrl ?: AppUpdateManager.RELEASES_WEB_FALLBACK_URL
                                                     )
+                                                    if (!ok) {
+                                                        postStatus("브라우저를 열 수 없습니다. 기본 브라우저 앱을 확인해 주세요.")
+                                                    }
                                                 },
                                                 style = TactileStyle.NEUTRAL,
                                                 height = 42.dp,
                                                 modifier = Modifier.weight(1f)
                                             ) {
                                                 Text("GitHub 열기", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        if (s.fallbackInfo != null) {
+                                            TextButton(
+                                                onClick = { updateManager.checkForUpdatesManual() },
+                                                modifier = Modifier.align(Alignment.End)
+                                            ) {
+                                                Text("버전 다시 확인", fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }

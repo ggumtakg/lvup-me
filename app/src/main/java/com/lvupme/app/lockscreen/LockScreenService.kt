@@ -85,11 +85,11 @@ class LockScreenService : Service() {
         val channel = NotificationChannel(
             CHANNEL_SERVICE,
             "잠금화면 학습 카드 대기",
-            NotificationManager.IMPORTANCE_MIN
+            NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "화면을 켤 때 LvUp Me 잠금화면 학습 카드를 표시하기 위한 백그라운드 서비스입니다."
             setShowBadge(false)
-            lockscreenVisibility = NotificationCompat.VISIBILITY_SECRET
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         nm.createNotificationChannel(channel)
 
@@ -107,8 +107,8 @@ class LockScreenService : Service() {
             .setContentText("화면을 켤 때 메인 과목 학습 카드를 표시합니다.")
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(pendingIntent)
             .build()
 

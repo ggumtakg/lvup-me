@@ -40,7 +40,6 @@ import androidx.compose.ui.window.DialogProperties
 import com.lvupme.app.data.remote.AppUpdateManager
 import com.lvupme.app.data.remote.ReleaseUpdateInfo
 import com.lvupme.app.data.remote.UpdateUiState
-import com.lvupme.app.ui.theme.ChunkyProgressBar
 import com.lvupme.app.ui.theme.GamePillBadge
 import com.lvupme.app.ui.theme.GamifiedCard
 import com.lvupme.app.ui.theme.TactileButton
@@ -59,20 +58,15 @@ fun UpdateAvailableDialog(
 
     val info: ReleaseUpdateInfo = when (val s = state) {
         is UpdateUiState.Available -> s.info
-        is UpdateUiState.Downloading -> s.info
-        is UpdateUiState.ReadyToInstall -> s.info
         is UpdateUiState.Error -> s.fallbackInfo ?: return
         else -> return
     }
-    val isDownloading = state is UpdateUiState.Downloading
 
     Dialog(
-        onDismissRequest = {
-            if (!isDownloading) onDismiss()
-        },
+        onDismissRequest = onDismiss,
         properties = DialogProperties(
-            dismissOnBackPress = !isDownloading,
-            dismissOnClickOutside = !isDownloading
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
         )
     ) {
         GamifiedCard(
@@ -166,73 +160,6 @@ fun UpdateAvailableDialog(
                 Spacer(Modifier.height(14.dp))
 
                 when (val s = state) {
-                    is UpdateUiState.Downloading -> {
-                        val pct = (s.progress * 100).toInt()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "다운로드 중... ($pct%)",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = g.sky
-                            )
-                            val sizeProgressText = if (s.totalBytes > 0L) {
-                                "${AppUpdateManager.formatMegabytes(s.downloadedBytes)} / ${AppUpdateManager.formatMegabytes(s.totalBytes)}"
-                            } else {
-                                AppUpdateManager.formatMegabytes(s.downloadedBytes)
-                            }
-                            Text(
-                                sizeProgressText,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        ChunkyProgressBar(
-                            progress = s.progress,
-                            fillColor = g.sky,
-                            height = 12.dp
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        TextButton(onClick = { updateManager.cancelDownload() }) {
-                            Text("다운로드 취소", color = g.coral, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    is UpdateUiState.ReadyToInstall -> {
-                        if (s.needsInstallPermission) {
-                            Text(
-                                text = "다운로드 완료! 기기 설정에서 '출처를 알 수 없는 앱 설치'를 한 번 허용하면 바로 설치됩니다.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = g.gold,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(Modifier.height(10.dp))
-                        }
-                        TactileButton(
-                            onClick = {
-                                updateManager.installDownloadedApk(context, s.info, s.apkFile)
-                            },
-                            style = if (s.needsInstallPermission) TactileStyle.GOLD else TactileStyle.EMERALD,
-                            height = 48.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = if (s.needsInstallPermission) "설치 권한 허용하고 설치하기" else "다운로드 완료 · 지금 설치하기",
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        TextButton(onClick = onDismiss) {
-                            Text("나중에", fontWeight = FontWeight.Bold)
-                        }
-                    }
-
                     is UpdateUiState.Error -> {
                         Text(
                             text = s.message,
@@ -243,17 +170,21 @@ fun UpdateAvailableDialog(
                         )
                         Spacer(Modifier.height(10.dp))
                         TactileButton(
-                            onClick = { updateManager.downloadAndInstall(context, info) },
+                            onClick = {
+                                if (updateManager.openApkDownloadInBrowser(context, info)) {
+                                    onDismiss()
+                                }
+                            },
                             style = TactileStyle.SKY,
                             height = 46.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("다시 다운로드 시도", fontWeight = FontWeight.ExtraBold)
+                            Text("다시 브라우저로 다운로드", fontWeight = FontWeight.ExtraBold)
                         }
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { updateManager.openReleasePageInBrowser(context, info.htmlUrl) }) {
-                                Text("브라우저에서 다운로드", fontWeight = FontWeight.Bold)
+                                Text("릴리즈 페이지 보기", fontWeight = FontWeight.Bold)
                             }
                             TextButton(onClick = onDismiss) {
                                 Text("닫기", fontWeight = FontWeight.Bold)
@@ -263,7 +194,11 @@ fun UpdateAvailableDialog(
 
                     else -> {
                         TactileButton(
-                            onClick = { updateManager.downloadAndInstall(context, info) },
+                            onClick = {
+                                if (updateManager.openApkDownloadInBrowser(context, info)) {
+                                    onDismiss()
+                                }
+                            },
                             style = TactileStyle.EMERALD,
                             height = 48.dp,
                             modifier = Modifier.fillMaxWidth()
@@ -271,15 +206,27 @@ fun UpdateAvailableDialog(
                             Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "지금 다운로드 및 설치하기",
+                                text = "공식 APK 다운로드 (브라우저)",
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "브라우저에서 다운로드가 완료되면 상단 알림의 파일을 눌러 업데이트를 설치해 주세요.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
                         Spacer(Modifier.height(4.dp))
-                        TextButton(onClick = onDismiss) {
-                            Text("나중에 하기", fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { updateManager.openReleasePageInBrowser(context, info.htmlUrl) }) {
+                                Text("릴리즈 페이지 보기", fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(onClick = onDismiss) {
+                                Text("나중에 하기", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

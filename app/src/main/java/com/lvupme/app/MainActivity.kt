@@ -69,7 +69,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Sync LockScreenService safely from foreground (Android 12-15 FGS compliant)
         val container = (application as LvUpMeApp).container
-        container.appUpdateManager.onHostResumed(this)
         lifecycleScope.launch {
             val settings = container.settingsRepository.getSettings()
             LockScreenService.sync(this@MainActivity, settings.lockScreenOverlayEnabled)

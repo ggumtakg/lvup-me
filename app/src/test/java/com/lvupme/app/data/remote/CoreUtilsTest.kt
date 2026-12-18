@@ -204,6 +204,36 @@ class CoreUtilsTest {
         assertEquals(1, parsedRelease.assets.size)
         assertEquals("LvUpMe-v1.6.0-release.apk", parsedRelease.assets.first().name)
         assertEquals("18.6 MB", AppUpdateManager.formatMegabytes(19_500_000L))
+
+        val validInfo = ReleaseUpdateInfo(
+            latestVersion = "1.7.1",
+            tagName = "v1.7.1",
+            title = "LvUp Me v1.7.1",
+            releaseNotes = "Play Protect 완화 패치",
+            apkDownloadUrl = "https://github.com/ggumtakg/lvup-me/releases/download/v1.7.1/LvUpMe-v1.7.1-release.apk",
+            apkAssetName = "LvUpMe-v1.7.1-release.apk",
+            apkSizeBytes = 19_500_000L,
+            htmlUrl = "https://github.com/ggumtakg/lvup-me/releases/tag/v1.7.1"
+        )
+        assertEquals(
+            "https://github.com/ggumtakg/lvup-me/releases/download/v1.7.1/LvUpMe-v1.7.1-release.apk",
+            AppUpdateManager.resolveSafeBrowserDownloadUrl(validInfo)
+        )
+        assertEquals(
+            "https://github.com/ggumtakg/lvup-me/releases/tag/v1.7.1",
+            AppUpdateManager.resolveSafeBrowserDownloadUrl(
+                validInfo.copy(apkDownloadUrl = "https://untrusted.example.com/evil.apk")
+            )
+        )
+        assertEquals(
+            AppUpdateManager.RELEASES_WEB_FALLBACK_URL,
+            AppUpdateManager.resolveSafeBrowserDownloadUrl(
+                validInfo.copy(
+                    apkDownloadUrl = "http://github.com/insecure.apk",
+                    htmlUrl = "https://evil.example.com/release"
+                )
+            )
+        )
     }
 
     @Test

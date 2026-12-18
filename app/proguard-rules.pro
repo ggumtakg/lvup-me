@@ -1,3 +1,7 @@
+# Keep class/method names readable (open-source app; avoids Play Protect false-positive heuristics on obfuscated sideloaded DEX)
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable
+
 # Keep Kotlinx Serialization models & serializers
 -keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
