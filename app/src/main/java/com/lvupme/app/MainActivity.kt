@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val container = (application as LvUpMeApp).container
+        container.appUpdateManager.checkForUpdatesOnStartupIfEnabled()
         setContent {
             // Wait briefly for stored themeMode before rendering to avoid cold-start theme flash
             val themeModeState by container.settingsRepository.settingsFlow

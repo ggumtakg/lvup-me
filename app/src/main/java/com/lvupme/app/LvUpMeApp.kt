@@ -44,7 +44,6 @@ class LvUpMeApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         NotificationHelper.createChannels(this)
-        container.appUpdateManager.checkForUpdatesOnStartupIfEnabled()
         // Use non-destructive KEEP policy on process startup so running workers/timers are never reset
         container.appScope.launch {
             val settings = container.settingsRepository.getSettings()

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -180,7 +181,7 @@ class LockScreenActivity : ComponentActivity() {
     }
 
     private fun finishWithNoAnim() {
-        finish()
+        finishAndRemoveTask()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
@@ -200,6 +201,10 @@ private fun LockScreenCardContent(
     val g = MaterialTheme.game
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
     val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
+
+    BackHandler {
+        onDismiss()
+    }
 
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) {
