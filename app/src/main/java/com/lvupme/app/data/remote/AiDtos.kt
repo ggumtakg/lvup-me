@@ -112,3 +112,14 @@ data class CurriculumExpansionDto(
     val summaryMessage: String = "",
     val units: List<CurriculumUnitDraftDto> = emptyList()
 )
+
+@Serializable
+data class CurriculumRevisionReplyDto(
+    val assistantReply: String = "",
+    val readyToApply: Boolean = false,
+    val updatedSubTopic: String = "",
+    val updatedGoalSummary: String = "",
+    val updatedLevel: String = "",
+    val changeSummary: String = "",
+    val remainingUnits: List<CurriculumUnitDraftDto> = emptyList()
+)

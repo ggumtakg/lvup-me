@@ -17,8 +17,11 @@ import com.lvupme.app.data.local.LearningCardEntity
 import com.lvupme.app.data.local.QuestionType
 import com.lvupme.app.data.local.UnitStatus
 import com.lvupme.app.data.remote.ChatMessageDto
+import com.lvupme.app.data.remote.CurriculumRevisionReplyDto
 import com.lvupme.app.data.remote.LevelEvaluationDto
 import com.lvupme.app.data.remote.LevelTestQuestionDto
+import com.lvupme.app.data.repository.CurriculumRevisionApplyResult
+import com.lvupme.app.data.repository.CurriculumRevisionSnapshot
 import com.lvupme.app.data.repository.StudyAnswerOutcome
 import com.lvupme.app.domain.AnswerGrader
 import com.lvupme.app.domain.ScheduledQuestion
@@ -1422,6 +1425,164 @@ class ExamViewModel(
                         ambiguousWrongQuestionNumbers.clear()
                     }
                     isLoading = false
+                }
+            }
+        }
+    }
+}
+
+class CurriculumRevisionViewModel(
+    private val container: AppContainer,
+    val subjectId: Long
+) : ViewModel() {
+    private val repo = container.learningRepository
+    private var nextMsgId = 1L
+
+    var snapshot by mutableStateOf<CurriculumRevisionSnapshot?>(null)
+        private set
+    var isInitializing by mutableStateOf(true)
+        private set
+
+    val messages = mutableStateListOf<ChatUiMessage>()
+    var inputText by mutableStateOf("")
+    var isChatLoading by mutableStateOf(false)
+        private set
+    var errorMsg by mutableStateOf<String?>(null)
+        private set
+    var failedMessage by mutableStateOf<String?>(null)
+        private set
+
+    var pendingProposal by mutableStateOf<CurriculumRevisionReplyDto?>(null)
+        private set
+    var editSubTopic by mutableStateOf("")
+    var editLevel by mutableStateOf("")
+
+    var isApplying by mutableStateOf(false)
+        private set
+    var applyErrorMsg by mutableStateOf<String?>(null)
+        private set
+    var appliedResult by mutableStateOf<CurriculumRevisionApplyResult?>(null)
+        private set
+
+    init {
+        loadInitialSnapshot()
+    }
+
+    private fun loadInitialSnapshot() {
+        viewModelScope.launch {
+            val snap = runCatching { repo.getCurriculumRevisionSnapshot(subjectId) }.getOrNull()
+            snapshot = snap
+            isInitializing = false
+            if (snap == null) {
+                errorMsg = "과목 정보를 찾을 수 없습니다."
+                return@launch
+            }
+            if (messages.isEmpty()) {
+                val compCount = snap.completedUnits.size
+                val remCount = snap.remainingUnits.size
+                val intro = if (remCount > 0) {
+                    "안녕하세요! '${snap.subject.name} (${snap.subject.subTopic} · ${snap.subject.userLevel})' 커리큘럼 수정을 도와드릴게요 ⚡\n" +
+                        "이미 완료한 ${compCount}개 단원은 그대로 보존하고, ${snap.nextStartOrderIndex}단원부터 남은 ${remCount}개 단원을 원하는 주제·난이도로 다시 짜거나 전체 단원 수를 더 늘릴 수도 있어요. 어떻게 바꿔볼까요?"
+                } else {
+                    "안녕하세요! '${snap.subject.name} (${snap.subject.subTopic})'의 기존 ${compCount}개 단원을 모두 완료하셨네요 🎉\n" +
+                        "기존 완료 단원은 모두 유지한 채 ${snap.nextStartOrderIndex}단원부터 이어질 새 커리큘럼 주제나 원하는 단원 수를 자유롭게 말씀해 주세요!"
+                }
+                messages.add(ChatUiMessage(id = nextMsgId++, role = "assistant", content = intro))
+            }
+        }
+    }
+
+    fun sendMessage(rawText: String) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty() || isChatLoading || isApplying) return
+        messages.add(ChatUiMessage(id = nextMsgId++, role = "user", content = trimmed))
+        inputText = ""
+        errorMsg = null
+        failedMessage = null
+        requestRevisionReply(trimmed)
+    }
+
+    fun retryFailedMessage() {
+        val last = failedMessage ?: return
+        if (isChatLoading || isApplying) return
+        errorMsg = null
+        failedMessage = null
+        requestRevisionReply(last)
+    }
+
+    private fun requestRevisionReply(lastUserText: String) {
+        isChatLoading = true
+        viewModelScope.launch {
+            runCatching {
+                val latestSnap = repo.getCurriculumRevisionSnapshot(subjectId)
+                    ?: error("과목 정보를 불러오지 못했습니다.")
+                snapshot = latestSnap
+                val completedTitles = latestSnap.completedUnits.map {
+                    "${it.orderIndex}단원: ${it.title} (${it.description})"
+                }
+                val remainingTitles = latestSnap.remainingUnits.map {
+                    val tag = if (it.status == UnitStatus.ACTIVE) "진행 중" else "잠금"
+                    "${it.orderIndex}단원 [$tag]: ${it.title} (${it.description})"
+                }
+                val history = messages.map { ChatMessageDto(role = it.role, content = it.content) }
+                container.geminiClient.curriculumRevisionChat(
+                    subjectName = latestSnap.subject.name,
+                    currentSubTopic = latestSnap.subject.subTopic,
+                    currentGoalSummary = latestSnap.subject.goalSummary,
+                    currentLevel = latestSnap.subject.userLevel,
+                    completedUnitTitles = completedTitles,
+                    remainingUnitTitles = remainingTitles,
+                    weakTopics = latestSnap.weakTopics,
+                    startOrderIndex = latestSnap.nextStartOrderIndex,
+                    history = history
+                )
+            }.onSuccess { reply ->
+                if (reply.assistantReply.isNotBlank()) {
+                    messages.add(ChatUiMessage(id = nextMsgId++, role = "assistant", content = reply.assistantReply))
+                }
+                val validUnits = reply.remainingUnits.filter { it.title.isNotBlank() }
+                if (reply.readyToApply && validUnits.isNotEmpty()) {
+                    val baseSubject = snapshot?.subject
+                    editSubTopic = reply.updatedSubTopic.trim().ifBlank { baseSubject?.subTopic.orEmpty() }
+                    editLevel = reply.updatedLevel.trim().ifBlank { baseSubject?.userLevel.orEmpty() }
+                    pendingProposal = reply.copy(remainingUnits = validUnits)
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                errorMsg = e.message ?: "AI 커리큘럼 재설계 응답 중 오류가 발생했습니다."
+                failedMessage = lastUserText
+            }
+            isChatLoading = false
+        }
+    }
+
+    fun applyRevision() {
+        val proposal = pendingProposal ?: return
+        if (isApplying || appliedResult != null) return
+        isApplying = true
+        applyErrorMsg = null
+        val targetSubTopic = editSubTopic.trim()
+        val targetLevel = editLevel.trim()
+        val targetGoal = proposal.updatedGoalSummary.trim()
+        val unitsToApply = proposal.remainingUnits
+
+        container.appScope.launch {
+            val outcome = runCatching {
+                repo.applyRevisedRemainingCurriculum(
+                    subjectId = subjectId,
+                    updatedSubTopic = targetSubTopic,
+                    updatedGoalSummary = targetGoal,
+                    updatedLevel = targetLevel,
+                    draftRemainingUnits = unitsToApply
+                )
+            }
+            viewModelScope.launch {
+                isApplying = false
+                outcome.onSuccess { res ->
+                    container.soundEffectManager.playExamResult(passed = true)
+                    appliedResult = res
+                }.onFailure { e ->
+                    applyErrorMsg = e.message ?: "커리큘럼 재생성에 실패했습니다. 다시 시도해 주세요."
                 }
             }
         }

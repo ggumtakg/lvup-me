@@ -50,7 +50,8 @@ fun UnitTheoryBottomSheet(
     cards: List<LearningCardEntity>?,
     errorMsg: String? = null,
     ttsEnabled: Boolean = false,
-    onSpeak: (String) -> Unit = {},
+    activeSpeakKey: String? = null,
+    onSpeak: (text: String, speakKey: String?) -> Unit = { _, _ -> },
     onRetry: () -> Unit = {},
     onDismiss: () -> Unit,
     primaryButtonText: String = "이론 확인 완료! 퀴즈 풀기",
@@ -112,6 +113,15 @@ fun UnitTheoryBottomSheet(
                         contentColor = g.violet
                     )
                 }
+            }
+            if (ttsEnabled && !cards.isNullOrEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "💡 문장 속 단어를 누르면 해당 단어만 발음을 들을 수 있어요.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = g.sky,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             Spacer(Modifier.height(12.dp))
@@ -187,6 +197,7 @@ fun UnitTheoryBottomSheet(
                                 index = idx + 1,
                                 card = card,
                                 ttsEnabled = ttsEnabled,
+                                activeSpeakKey = activeSpeakKey,
                                 onSpeak = onSpeak
                             )
                         }
@@ -239,10 +250,13 @@ private fun TheoryConceptCard(
     index: Int,
     card: LearningCardEntity,
     ttsEnabled: Boolean,
-    onSpeak: (String) -> Unit
+    activeSpeakKey: String?,
+    onSpeak: (text: String, speakKey: String?) -> Unit
 ) {
     val g = MaterialTheme.game
     val speakText = card.ttsText.ifBlank { card.title }
+    val cardFullKey = "theory_full_${card.id}"
+    val isSpeakingFull = activeSpeakKey == cardFullKey
 
     GamifiedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -272,8 +286,12 @@ private fun TheoryConceptCard(
                         color = g.violet
                     )
                 }
-                Text(
+                TappableTtsText(
                     text = card.title,
+                    keyPrefix = "theory_title_${card.id}",
+                    ttsEnabled = ttsEnabled,
+                    activeSpeakKey = activeSpeakKey,
+                    onSpeakWord = { w, k -> onSpeak(w, k) },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -292,14 +310,14 @@ private fun TheoryConceptCard(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(g.skySoft),
+                            .background(if (isSpeakingFull) g.sky else g.skySoft),
                         contentAlignment = Alignment.Center
                     ) {
-                        IconButton(onClick = { onSpeak(speakText) }) {
+                        IconButton(onClick = { onSpeak(speakText, cardFullKey) }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.VolumeUp,
                                 contentDescription = "발음 듣기",
-                                tint = g.sky,
+                                tint = if (isSpeakingFull) androidx.compose.ui.graphics.Color.White else g.sky,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -308,8 +326,12 @@ private fun TheoryConceptCard(
             }
 
             if (card.microSummary.isNotBlank()) {
-                Text(
+                TappableTtsText(
                     text = card.microSummary,
+                    keyPrefix = "theory_summary_${card.id}",
+                    ttsEnabled = ttsEnabled,
+                    activeSpeakKey = activeSpeakKey,
+                    onSpeakWord = { w, k -> onSpeak(w, k) },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -317,21 +339,31 @@ private fun TheoryConceptCard(
             }
 
             if (card.detailExplanation.isNotBlank()) {
-                Text(
+                TappableTtsText(
                     text = card.detailExplanation,
+                    keyPrefix = "theory_detail_${card.id}",
+                    ttsEnabled = ttsEnabled,
+                    activeSpeakKey = activeSpeakKey,
+                    onSpeakWord = { w, k -> onSpeak(w, k) },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             if (card.exampleText.isNotBlank()) {
+                val examplePrefix = "예시: "
                 Surface(
                     color = g.emeraldSoft,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "예시: ${card.exampleText}",
+                    TappableTtsText(
+                        text = "$examplePrefix${card.exampleText}",
+                        keyPrefix = "theory_example_${card.id}",
+                        nonTappablePrefixLength = examplePrefix.length,
+                        ttsEnabled = ttsEnabled,
+                        activeSpeakKey = activeSpeakKey,
+                        onSpeakWord = { w, k -> onSpeak(w, k) },
                         modifier = Modifier.padding(10.dp),
                         style = MaterialTheme.typography.bodySmall,
                         color = g.emerald,

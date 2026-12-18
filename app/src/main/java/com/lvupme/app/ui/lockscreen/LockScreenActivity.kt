@@ -68,6 +68,7 @@ import com.lvupme.app.domain.AnswerGrader
 import com.lvupme.app.domain.ScheduledQuestion
 import com.lvupme.app.domain.SrsScheduler
 import com.lvupme.app.notification.NotificationHelper
+import com.lvupme.app.ui.components.TappableTtsText
 import com.lvupme.app.ui.theme.ChoiceTileCard
 import com.lvupme.app.ui.theme.ChoiceVisualState
 import com.lvupme.app.ui.theme.GamePillBadge
@@ -198,6 +199,7 @@ private fun LockScreenCardContent(
     val json = remember { Json { ignoreUnknownKeys = true } }
     val g = MaterialTheme.game
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
+    val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
 
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) {
@@ -225,6 +227,7 @@ private fun LockScreenCardContent(
 
     fun loadCard(advance: Boolean) {
         quizAttemptToken.incrementAndGet()
+        container.ttsHelper.stop()
         scope.launch {
             val triple = container.learningRepository.getMainWidgetCard(advanceIndex = advance)
             if (triple != null) {
@@ -359,23 +362,30 @@ private fun LockScreenCardContent(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     val ttsText = c.ttsText.ifBlank { c.title }
+                                    val fullCardKey = "lock_full_${c.id}"
+                                    val isSpeakingFull = activeSpeakKey == fullCardKey
                                     if (s.ttsEnabled && ttsText.isNotBlank()) {
                                         Box(
                                             modifier = Modifier
                                                 .size(44.dp)
                                                 .clip(RoundedCornerShape(12.dp))
-                                                .background(g.emeraldSoft),
+                                                .background(if (isSpeakingFull) g.emerald else g.emeraldSoft),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             IconButton(
                                                 onClick = {
-                                                    container.ttsHelper.speak(ttsText, s.ttsLocale, settings.ttsSpeechRate)
+                                                    container.ttsHelper.speak(
+                                                        ttsText,
+                                                        s.ttsLocale,
+                                                        settings.ttsSpeechRate,
+                                                        speakKey = fullCardKey
+                                                    )
                                                 }
                                             ) {
                                                 Icon(
                                                     Icons.AutoMirrored.Filled.VolumeUp,
                                                     contentDescription = "발음 듣기",
-                                                    tint = g.emerald,
+                                                    tint = if (isSpeakingFull) androidx.compose.ui.graphics.Color.White else g.emerald,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
@@ -392,27 +402,47 @@ private fun LockScreenCardContent(
                             }
 
                             Spacer(Modifier.height(14.dp))
-                            Text(
+                            TappableTtsText(
                                 text = c.title,
+                                keyPrefix = "lock_title_${c.id}",
+                                ttsEnabled = s.ttsEnabled,
+                                activeSpeakKey = activeSpeakKey,
+                                onSpeakWord = { word, key ->
+                                    container.ttsHelper.speak(word, s.ttsLocale, settings.ttsSpeechRate, key)
+                                },
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(Modifier.height(8.dp))
-                            Text(
+                            TappableTtsText(
                                 text = c.microSummary,
+                                keyPrefix = "lock_summary_${c.id}",
+                                ttsEnabled = s.ttsEnabled,
+                                activeSpeakKey = activeSpeakKey,
+                                onSpeakWord = { word, key ->
+                                    container.ttsHelper.speak(word, s.ttsLocale, settings.ttsSpeechRate, key)
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             if (c.exampleText.isNotBlank()) {
+                                val exPrefix = "예: "
                                 Spacer(Modifier.height(12.dp))
                                 Surface(
                                     color = g.emeraldSoft,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        text = "예: ${c.exampleText}",
+                                    TappableTtsText(
+                                        text = "$exPrefix${c.exampleText}",
+                                        keyPrefix = "lock_ex_${c.id}",
+                                        nonTappablePrefixLength = exPrefix.length,
+                                        ttsEnabled = s.ttsEnabled,
+                                        activeSpeakKey = activeSpeakKey,
+                                        onSpeakWord = { word, key ->
+                                            container.ttsHelper.speak(word, s.ttsLocale, settings.ttsSpeechRate, key)
+                                        },
                                         modifier = Modifier.padding(12.dp),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = g.emerald,
@@ -439,8 +469,14 @@ private fun LockScreenCardContent(
                                         Text("바로 미니 퀴즈 풀기", fontWeight = FontWeight.ExtraBold)
                                     }
                                 } else {
-                                    Text(
+                                    TappableTtsText(
                                         text = q.prompt,
+                                        keyPrefix = "lock_quiz_prompt_${q.id}",
+                                        ttsEnabled = s.ttsEnabled,
+                                        activeSpeakKey = activeSpeakKey,
+                                        onSpeakWord = { word, key ->
+                                            container.ttsHelper.speak(word, s.ttsLocale, settings.ttsSpeechRate, key)
+                                        },
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -456,13 +492,26 @@ private fun LockScreenCardContent(
                                                 ch == selectedChoice -> ChoiceVisualState.WRONG
                                                 else -> ChoiceVisualState.DIMMED
                                             }
+                                            val choiceKey = "lock_choice_${q.id}_$idx"
                                             ChoiceTileCard(
                                                 letter = letters.getOrElse(idx) { "${idx + 1}" },
                                                 text = ch,
                                                 state = visualState,
                                                 enabled = !quizAnswered,
+                                                onSpeakChoice = if (s.ttsEnabled) {
+                                                    {
+                                                        container.ttsHelper.speak(
+                                                            ch,
+                                                            s.ttsLocale,
+                                                            settings.ttsSpeechRate,
+                                                            speakKey = choiceKey
+                                                        )
+                                                    }
+                                                } else null,
+                                                isSpeakingChoice = activeSpeakKey == choiceKey,
                                                 onClick = {
                                                     if (quizAnswered) return@ChoiceTileCard
+                                                    container.ttsHelper.stop()
                                                     val myToken = quizAttemptToken.incrementAndGet()
                                                     selectedChoice = ch
                                                     quizCorrect = isThisAnswer

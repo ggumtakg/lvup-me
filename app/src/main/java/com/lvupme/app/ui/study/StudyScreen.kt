@@ -70,6 +70,7 @@ import com.lvupme.app.data.local.UnitStatus
 import com.lvupme.app.domain.AnswerGrader
 import com.lvupme.app.ui.components.CurriculumExpansionDialog
 import com.lvupme.app.ui.components.CurriculumUnitsBottomSheet
+import com.lvupme.app.ui.components.TappableTtsText
 import com.lvupme.app.ui.components.UnitTheoryBottomSheet
 import com.lvupme.app.ui.theme.ChoiceTileCard
 import com.lvupme.app.ui.theme.ChoiceVisualState
@@ -91,7 +92,8 @@ fun StudyScreen(
     initialFocusUnitId: Long? = null,
     initialExtraPractice: Boolean = false,
     onBack: () -> Unit,
-    onOpenExam: (subjectId: Long, unitId: Long?) -> Unit
+    onOpenExam: (subjectId: Long, unitId: Long?) -> Unit,
+    onEditCurriculum: (subjectId: Long) -> Unit = {}
 ) {
     val vm: StudyViewModel = viewModel(
         key = "study_$subjectId",
@@ -112,6 +114,7 @@ fun StudyScreen(
         container.learningRepository.observeUnitProgressList(subjectId)
     }.collectAsState(initial = null)
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
+    val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
 
     var showUnitsSheet by remember { mutableStateOf(false) }
     var showExpansionDialog by rememberSaveable { mutableStateOf(false) }
@@ -132,6 +135,14 @@ fun StudyScreen(
         if (!vm.isAiRechecking) {
             vm.flushPendingCommit()
             showExpansionDialog = true
+        }
+    }
+
+    val openEditCurriculumSafely: () -> Unit = {
+        if (!vm.isAiRechecking) {
+            vm.flushPendingCommit()
+            container.ttsHelper.stop()
+            onEditCurriculum(subjectId)
         }
     }
 
@@ -785,12 +796,23 @@ fun StudyScreen(
                         }
 
                         val ttsText = card.ttsText.ifBlank { card.title }
-                        if ((subject?.ttsEnabled == true) && ttsText.isNotBlank()) {
+                        val ttsEnabledForSubject = subject?.ttsEnabled == true
+                        val speakWordForSubject: (String, String) -> Unit = { word, key ->
+                            container.ttsHelper.speak(
+                                text = word,
+                                localeTag = subject?.ttsLocale ?: "en-US",
+                                speechRate = settings.ttsSpeechRate,
+                                speakKey = key
+                            )
+                        }
+                        if (ttsEnabledForSubject && ttsText.isNotBlank()) {
+                            val fullCardKey = "study_full_${card.id}"
+                            val isSpeakingFull = activeSpeakKey == fullCardKey
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(g.skySoft),
+                                    .background(if (isSpeakingFull) g.sky else g.skySoft),
                                 contentAlignment = Alignment.Center
                             ) {
                                 IconButton(
@@ -798,19 +820,30 @@ fun StudyScreen(
                                         container.ttsHelper.speak(
                                             ttsText,
                                             subject?.ttsLocale ?: "en-US",
-                                            settings.ttsSpeechRate
+                                            settings.ttsSpeechRate,
+                                            speakKey = fullCardKey
                                         )
                                     }
                                 ) {
                                     Icon(
                                         Icons.AutoMirrored.Filled.VolumeUp,
                                         contentDescription = "발음 듣기",
-                                        tint = g.sky,
+                                        tint = if (isSpeakingFull) Color.White else g.sky,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
                         }
+                    }
+
+                    val ttsEnabledNow = subject?.ttsEnabled == true
+                    val speakWordNow: (String, String) -> Unit = { word, key ->
+                        container.ttsHelper.speak(
+                            text = word,
+                            localeTag = subject?.ttsLocale ?: "en-US",
+                            speechRate = settings.ttsSpeechRate,
+                            speakKey = key
+                        )
                     }
 
                     GamifiedCard(modifier = Modifier.fillMaxWidth()) {
@@ -826,11 +859,24 @@ fun StudyScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(Modifier.height(8.dp))
-                            Text(
+                            TappableTtsText(
                                 text = q.prompt,
+                                keyPrefix = "study_prompt_${q.id}",
+                                ttsEnabled = ttsEnabledNow,
+                                activeSpeakKey = activeSpeakKey,
+                                onSpeakWord = speakWordNow,
                                 style = MaterialTheme.typography.titleLarge.copy(lineHeight = 30.sp),
                                 fontWeight = FontWeight.ExtraBold
                             )
+                            if (ttsEnabledNow) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "💡 지문이나 예문의 단어를 탭하면 해당 단어 발음을 들을 수 있어요.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = g.sky,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                             Spacer(Modifier.height(12.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -869,35 +915,53 @@ fun StudyScreen(
                             lipColor = g.violetLip.copy(alpha = 0.6f)
                         ) {
                             Column(Modifier.padding(16.dp)) {
-                                Text(
-                                    card.title,
+                                TappableTtsText(
+                                    text = card.title,
+                                    keyPrefix = "study_card_title_${card.id}",
+                                    ttsEnabled = ttsEnabledNow,
+                                    activeSpeakKey = activeSpeakKey,
+                                    onSpeakWord = speakWordNow,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = g.violet
                                 )
                                 Spacer(Modifier.height(6.dp))
-                                Text(
-                                    card.microSummary,
+                                TappableTtsText(
+                                    text = card.microSummary,
+                                    keyPrefix = "study_card_sum_${card.id}",
+                                    ttsEnabled = ttsEnabledNow,
+                                    activeSpeakKey = activeSpeakKey,
+                                    onSpeakWord = speakWordNow,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 if (card.detailExplanation.isNotBlank()) {
                                     Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        card.detailExplanation,
+                                    TappableTtsText(
+                                        text = card.detailExplanation,
+                                        keyPrefix = "study_card_detail_${card.id}",
+                                        ttsEnabled = ttsEnabledNow,
+                                        activeSpeakKey = activeSpeakKey,
+                                        onSpeakWord = speakWordNow,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 if (card.exampleText.isNotBlank()) {
+                                    val exPrefix = "예시: "
                                     Spacer(Modifier.height(8.dp))
                                     Surface(
                                         color = g.emeraldSoft,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            "예시: ${card.exampleText}",
+                                        TappableTtsText(
+                                            text = "$exPrefix${card.exampleText}",
+                                            keyPrefix = "study_card_ex_${card.id}",
+                                            nonTappablePrefixLength = exPrefix.length,
+                                            ttsEnabled = ttsEnabledNow,
+                                            activeSpeakKey = activeSpeakKey,
+                                            onSpeakWord = speakWordNow,
                                             modifier = Modifier.padding(10.dp),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = g.emerald,
@@ -924,12 +988,27 @@ fun StudyScreen(
                                     choice == vm.selectedChoice -> ChoiceVisualState.WRONG
                                     else -> ChoiceVisualState.DIMMED
                                 }
+                                val choiceKey = "study_choice_${q.id}_$idx"
                                 ChoiceTileCard(
                                     letter = letters.getOrElse(idx) { "${idx + 1}" },
                                     text = choice,
                                     state = visualState,
                                     enabled = !vm.answered,
-                                    onClick = { vm.submitMultipleChoice(choice) }
+                                    onClick = {
+                                        container.ttsHelper.stop()
+                                        vm.submitMultipleChoice(choice)
+                                    },
+                                    onSpeakChoice = if (ttsEnabledNow) {
+                                        {
+                                            container.ttsHelper.speak(
+                                                text = choice,
+                                                localeTag = subject?.ttsLocale ?: "en-US",
+                                                speechRate = settings.ttsSpeechRate,
+                                                speakKey = choiceKey
+                                            )
+                                        }
+                                    } else null,
+                                    isSpeakingChoice = activeSpeakKey == choiceKey
                                 )
                             }
                         }
@@ -965,6 +1044,7 @@ fun StudyScreen(
                                     keyboardActions = KeyboardActions(
                                         onDone = {
                                             if (vm.shortInput.isNotBlank() && wordCount <= maxWords) {
+                                                container.ttsHelper.stop()
                                                 vm.submitShortAnswer()
                                             }
                                         }
@@ -972,7 +1052,10 @@ fun StudyScreen(
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 TactileButton(
-                                    onClick = { vm.submitShortAnswer() },
+                                    onClick = {
+                                        container.ttsHelper.stop()
+                                        vm.submitShortAnswer()
+                                    },
                                     enabled = vm.shortInput.isNotBlank() && wordCount <= maxWords,
                                     style = TactileStyle.EMERALD,
                                     modifier = Modifier.fillMaxWidth()
@@ -1116,6 +1199,7 @@ fun StudyScreen(
                 vm.openUnitTheory(unitId)
             },
             onExpandCurriculum = openExpansionSafely,
+            onEditCurriculumWithAi = openEditCurriculumSafely,
             onReturnToActiveProgress = if (vm.isPastUnitReviewMode) {
                 { vm.switchToUnit(null) }
             } else null
@@ -1147,11 +1231,13 @@ fun StudyScreen(
             cards = vm.theoryCards,
             errorMsg = vm.theoryError,
             ttsEnabled = subject?.ttsEnabled == true,
-            onSpeak = { text ->
+            activeSpeakKey = activeSpeakKey,
+            onSpeak = { text, key ->
                 container.ttsHelper.speak(
                     text,
                     subject?.ttsLocale ?: "en-US",
-                    settings.ttsSpeechRate
+                    settings.ttsSpeechRate,
+                    key
                 )
             },
             onRetry = { vm.retryUnitTheory() },

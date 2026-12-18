@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -98,7 +99,8 @@ fun HomeScreen(
     onAddSubject: () -> Unit,
     onOpenStudy: (subjectId: Long, unitId: Long?) -> Unit,
     onOpenExam: (subjectId: Long, unitId: Long?) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onEditCurriculum: (subjectId: Long) -> Unit = {}
 ) {
     val repo = container.learningRepository
     val context = LocalContext.current
@@ -109,6 +111,7 @@ fun HomeScreen(
     val todayCount by repo.observeTodayCount().collectAsState(initial = 0)
     val streakDays by repo.observeStreakDays().collectAsState(initial = 0)
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
+    val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
     val apiKeyState by remember {
         container.settingsRepository.apiKeyFlow.map<String, String?> { it }
     }.collectAsState(initial = null)
@@ -140,6 +143,25 @@ fun HomeScreen(
                     showApiKeyGuideDialog = true
                 } else {
                     onAddSubject()
+                }
+            }
+        }
+    }
+
+    val editCurriculumSafely: (Long) -> Unit = { targetSubjectId ->
+        val loadedKey = apiKeyState
+        if (loadedKey != null) {
+            if (loadedKey.isBlank()) {
+                showApiKeyGuideDialog = true
+            } else {
+                onEditCurriculum(targetSubjectId)
+            }
+        } else {
+            scope.launch {
+                if (container.settingsRepository.getApiKey().isBlank()) {
+                    showApiKeyGuideDialog = true
+                } else {
+                    onEditCurriculum(targetSubjectId)
                 }
             }
         }
@@ -413,6 +435,7 @@ fun HomeScreen(
                         onExam = { onOpenExam(item.subject.id, null) },
                         onOpenUnits = { unitSheetSubject = item.subject },
                         onOpenTheory = { openTheory(item.subject, null) },
+                        onEditCurriculum = { editCurriculumSafely(item.subject.id) },
                         onExpandCurriculum = { expandTargetSubjectId = item.subject.id },
                         onDelete = { deleteTarget = item.subject }
                     )
@@ -441,6 +464,9 @@ fun HomeScreen(
             },
             onExpandCurriculum = {
                 expandTargetSubjectId = targetSubject.id
+            },
+            onEditCurriculumWithAi = {
+                editCurriculumSafely(targetSubject.id)
             }
         )
     }
@@ -470,8 +496,9 @@ fun HomeScreen(
             cards = theoryCards,
             errorMsg = theoryError,
             ttsEnabled = targetSubject.ttsEnabled,
-            onSpeak = { text ->
-                container.ttsHelper.speak(text, targetSubject.ttsLocale, settings.ttsSpeechRate)
+            activeSpeakKey = activeSpeakKey,
+            onSpeak = { text, key ->
+                container.ttsHelper.speak(text, targetSubject.ttsLocale, settings.ttsSpeechRate, key)
             },
             onRetry = { theoryRetryKey++ },
             onDismiss = closeTheory,
@@ -488,7 +515,7 @@ fun HomeScreen(
             onDismissRequest = { showApiKeyGuideDialog = false },
             title = { Text("Gemini API 키가 필요해요", fontWeight = FontWeight.ExtraBold) },
             text = {
-                Text("AI와 대화하며 새 과목과 커리큘럼을 만들려면 먼저 설정에서 개인 Gemini API 키를 등록해 주세요.")
+                Text("AI와 대화하며 커리큘럼을 설계하거나 수정하려면 먼저 설정에서 개인 Gemini API 키를 등록해 주세요.")
             },
             confirmButton = {
                 TextButton(
@@ -621,6 +648,7 @@ private fun SubjectGameCard(
     onExam: () -> Unit,
     onOpenUnits: () -> Unit,
     onOpenTheory: () -> Unit,
+    onEditCurriculum: () -> Unit,
     onExpandCurriculum: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -734,6 +762,16 @@ private fun SubjectGameCard(
                             onClick = {
                                 menuExpanded = false
                                 onOpenUnits()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("AI와 커리큘럼 수정·재생성") },
+                            leadingIcon = {
+                                Icon(Icons.Default.EditNote, contentDescription = null, tint = g.violet)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onEditCurriculum()
                             }
                         )
                         DropdownMenuItem(

@@ -205,4 +205,120 @@ class CoreUtilsTest {
         assertEquals("LvUpMe-v1.6.0-release.apk", parsedRelease.assets.first().name)
         assertEquals("18.6 MB", AppUpdateManager.formatMegabytes(19_500_000L))
     }
+
+    @Test
+    fun ttsWordTokenizerExtractsCleanWordsAndSkipsPrefixAndBlanks() {
+        val text = "예시: Let's negotiate _____ for long-term growth!"
+        val spans = com.lvupme.app.ui.components.TtsWordTokenizer.extractWords(
+            text = text,
+            minStartOffset = "예시: ".length
+        )
+        assertEquals(listOf("Let's", "negotiate", "for", "long-term", "growth"), spans.map { it.word })
+
+        assertEquals(
+            "en-US",
+            com.lvupme.app.domain.TtsHelper.resolveEffectiveLocaleTag("negotiate", "en-US")
+        )
+        assertEquals(
+            "ko-KR",
+            com.lvupme.app.domain.TtsHelper.resolveEffectiveLocaleTag("협상하다", "en-US")
+        )
+        assertEquals(
+            "ja-JP",
+            com.lvupme.app.domain.TtsHelper.resolveEffectiveLocaleTag("交渉", "ja-JP")
+        )
+    }
+
+    @Test
+    fun prefetchTargetSelectionClampsToFiveAheadAndNeverExceedsMaxUnits() {
+        val sixUnitsStart = (1..6).map { idx ->
+            com.lvupme.app.data.local.CurriculumUnitEntity(
+                id = idx.toLong(),
+                subjectId = 1L,
+                orderIndex = idx,
+                title = "Unit $idx",
+                description = "",
+                status = if (idx == 1) com.lvupme.app.data.local.UnitStatus.ACTIVE else com.lvupme.app.data.local.UnitStatus.LOCKED
+            )
+        }
+        // Active=1, ahead=5 -> active(1) + locked(2,3,4,5,6)
+        assertEquals(
+            listOf(1, 2, 3, 4, 5, 6),
+            com.lvupme.app.data.repository.LearningRepository.selectTargetUnitsForPrefetch(sixUnitsStart, 5).map { it.orderIndex }
+        )
+        // Out-of-range ahead=99 still clamps to 5 ahead
+        val tenUnits = (1..10).map { idx ->
+            com.lvupme.app.data.local.CurriculumUnitEntity(
+                id = idx.toLong(),
+                subjectId = 1L,
+                orderIndex = idx,
+                title = "Unit $idx",
+                description = "",
+                status = when {
+                    idx < 2 -> com.lvupme.app.data.local.UnitStatus.COMPLETED
+                    idx == 2 -> com.lvupme.app.data.local.UnitStatus.ACTIVE
+                    else -> com.lvupme.app.data.local.UnitStatus.LOCKED
+                }
+            )
+        }
+        assertEquals(
+            listOf(2, 3, 4, 5, 6, 7),
+            com.lvupme.app.data.repository.LearningRepository.selectTargetUnitsForPrefetch(tenUnits, 99).map { it.orderIndex }
+        )
+
+        // Near end of 6-unit curriculum (1..4 COMPLETED, 5 ACTIVE, 6 LOCKED) with ahead=5 -> MUST stop at 6!
+        val nearEndUnits = (1..6).map { idx ->
+            com.lvupme.app.data.local.CurriculumUnitEntity(
+                id = idx.toLong(),
+                subjectId = 1L,
+                orderIndex = idx,
+                title = "Unit $idx",
+                description = "",
+                status = when {
+                    idx < 5 -> com.lvupme.app.data.local.UnitStatus.COMPLETED
+                    idx == 5 -> com.lvupme.app.data.local.UnitStatus.ACTIVE
+                    else -> com.lvupme.app.data.local.UnitStatus.LOCKED
+                }
+            )
+        }
+        assertEquals(
+            listOf(5, 6),
+            com.lvupme.app.data.repository.LearningRepository.selectTargetUnitsForPrefetch(nearEndUnits, 5).map { it.orderIndex }
+        )
+
+        // All units completed -> emptyList()
+        val allCompleted = sixUnitsStart.map { it.copy(status = com.lvupme.app.data.local.UnitStatus.COMPLETED) }
+        assertTrue(
+            com.lvupme.app.data.repository.LearningRepository.selectTargetUnitsForPrefetch(allCompleted, 5).isEmpty()
+        )
+    }
+
+    @Test
+    fun curriculumRevisionDtoAndPrefetchAheadDefaultDeserializeCleanly() {
+        val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
+        assertEquals(1, AppSettings().prefetchAheadUnitCount)
+        val legacySettings = json.decodeFromString<AppSettings>("""{"geminiModel":"gemini-2.5-flash"}""")
+        assertEquals(1, legacySettings.prefetchAheadUnitCount)
+
+        val revisionJson = """
+            {
+              "assistantReply": "완료하신 1~2단원은 유지하고, 3단원부터 실전 협상과 발표까지 총 7개 단원으로 확장해 총 9단원 커리큘럼으로 재구성했습니다!",
+              "readyToApply": true,
+              "updatedSubTopic": "비즈니스 협상·발표 영어",
+              "updatedGoalSummary": "실무 회의와 협상 주도",
+              "updatedLevel": "중급",
+              "changeSummary": "실전 협상·프레젠테이션 중심 7개 단원 확장 (총 9단원)",
+              "remainingUnits": [
+                { "orderIndex": 3, "title": "회의 아젠다 설정", "description": "오프닝과 의견 조율" },
+                { "orderIndex": 4, "title": "조건 협상과 대안 제시", "description": "양보와 타협 표현" },
+                { "orderIndex": 5, "title": "일정 및 예산 조율", "description": "마감 기한 재협상" }
+              ]
+            }
+        """.trimIndent()
+        val parsed = json.decodeFromString<CurriculumRevisionReplyDto>(revisionJson)
+        assertTrue(parsed.readyToApply)
+        assertEquals("중급", parsed.updatedLevel)
+        assertEquals(3, parsed.remainingUnits.size)
+        assertEquals(3, parsed.remainingUnits.first().orderIndex)
+    }
 }

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
@@ -49,6 +50,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lvupme.app.R
@@ -263,6 +265,8 @@ enum class ChoiceVisualState {
 
 /**
  * Tactile A/B/C/D answer choice card for Study, Exam, LevelTest, and LockScreen.
+ * Supports an optional compact speaker button [onSpeakChoice] on the right side that reads
+ * the entire choice aloud without submitting the choice, highlighting the choice while [isSpeakingChoice] is true.
  */
 @Composable
 fun ChoiceTileCard(
@@ -271,7 +275,9 @@ fun ChoiceTileCard(
     state: ChoiceVisualState,
     enabled: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSpeakChoice: (() -> Unit)? = null,
+    isSpeakingChoice: Boolean = false
 ) {
     val g = MaterialTheme.game
     val bgColor by animateColorAsState(
@@ -284,11 +290,12 @@ fun ChoiceTileCard(
         label = "choice_bg"
     )
     val borderColor by animateColorAsState(
-        targetValue = when (state) {
-            ChoiceVisualState.IDLE -> g.cardBorder
-            ChoiceVisualState.CORRECT -> g.emerald
-            ChoiceVisualState.WRONG -> g.coral
-            ChoiceVisualState.DIMMED -> g.cardBorder.copy(alpha = 0.4f)
+        targetValue = when {
+            isSpeakingChoice -> g.sky
+            state == ChoiceVisualState.IDLE -> g.cardBorder
+            state == ChoiceVisualState.CORRECT -> g.emerald
+            state == ChoiceVisualState.WRONG -> g.coral
+            else -> g.cardBorder.copy(alpha = 0.4f)
         },
         label = "choice_border"
     )
@@ -307,6 +314,7 @@ fun ChoiceTileCard(
     }
 
     val shape = RoundedCornerShape(16.dp)
+    val hasSpeaker = onSpeakChoice != null && text.isNotBlank()
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -316,53 +324,106 @@ fun ChoiceTileCard(
             .clip(shape)
             .background(bgColor)
             .border(width = 1.5.dp, color = borderColor, shape = shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 14.dp)
+            .then(
+                if (!hasSpeaker) {
+                    Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(badgeBg),
-                contentAlignment = Alignment.Center
+                    .weight(1f)
+                    .then(
+                        if (hasSpeaker) {
+                            Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(
+                        start = 14.dp,
+                        top = 14.dp,
+                        bottom = 14.dp,
+                        end = if (hasSpeaker) 8.dp else 14.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                when (state) {
-                    ChoiceVisualState.CORRECT -> Icon(
-                        Icons.Default.Check,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    ChoiceVisualState.WRONG -> Icon(
-                        Icons.Default.Close,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    else -> Text(
-                        text = letter,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = badgeTextColor
-                    )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when (state) {
+                        ChoiceVisualState.CORRECT -> Icon(
+                            Icons.Default.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        ChoiceVisualState.WRONG -> Icon(
+                            Icons.Default.Close,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        else -> Text(
+                            text = letter,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = badgeTextColor
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        textDecoration = if (isSpeakingChoice) TextDecoration.Underline else TextDecoration.None
+                    ),
+                    fontWeight = if (isSpeakingChoice) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    color = when {
+                        isSpeakingChoice -> g.sky
+                        state == ChoiceVisualState.DIMMED -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (onSpeakChoice != null && text.isNotBlank()) {
+                // Dedicated >=48dp trailing touch zone isolated from answer-submitting clickable area
+                Box(
+                    modifier = Modifier
+                        .clickable(
+                            role = Role.Button,
+                            onClick = onSpeakChoice
+                        )
+                        .padding(start = 8.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSpeakingChoice) g.sky else g.skySoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "선지 발음 듣기",
+                            tint = if (isSpeakingChoice) Color.White else g.sky,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.width(12.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = if (state == ChoiceVisualState.DIMMED) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }

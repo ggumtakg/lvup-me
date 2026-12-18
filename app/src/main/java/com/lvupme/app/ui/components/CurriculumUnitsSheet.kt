@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
@@ -61,6 +62,7 @@ fun CurriculumUnitsBottomSheet(
     onExamUnit: (unitId: Long) -> Unit,
     onTheoryUnit: ((unitId: Long) -> Unit)? = null,
     onExpandCurriculum: (() -> Unit)? = null,
+    onEditCurriculumWithAi: (() -> Unit)? = null,
     onReturnToActiveProgress: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -108,6 +110,28 @@ fun CurriculumUnitsBottomSheet(
                         text = "$completedCount / ${unitList.size} 완료",
                         containerColor = g.emeraldSoft,
                         contentColor = g.emerald
+                    )
+                }
+            }
+
+            if (onEditCurriculumWithAi != null) {
+                Spacer(Modifier.height(10.dp))
+                TactileButton(
+                    onClick = {
+                        onDismiss()
+                        onEditCurriculumWithAi()
+                    },
+                    style = TactileStyle.VIOLET,
+                    height = 42.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "AI와 대화로 남은 단원 재구성·확장하기",
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

@@ -46,11 +46,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lvupme.app.AppContainer
 import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.QuestionType
 import com.lvupme.app.domain.AnswerGrader
+import com.lvupme.app.ui.components.TappableTtsText
 import com.lvupme.app.ui.theme.ChoiceTileCard
 import com.lvupme.app.ui.theme.ChoiceVisualState
 import com.lvupme.app.ui.theme.ChunkyProgressBar
@@ -75,11 +79,16 @@ fun LevelTestScreen(
         factory = lvUpViewModelFactory { LevelTestViewModel(container, proposal) }
     )
     val g = MaterialTheme.game
+    val lifecycleOwner = LocalLifecycleOwner.current
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
+    val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
     var showExitDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(vm.savedSubjectId) {
-        vm.savedSubjectId?.let(onFinished)
+    LaunchedEffect(vm.savedSubjectId, lifecycleOwner) {
+        val id = vm.savedSubjectId ?: return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            onFinished(id)
+        }
     }
 
     val inProgress = vm.questions.isNotEmpty() && vm.evaluation == null
@@ -265,12 +274,14 @@ fun LevelTestScreen(
                                     contentColor = if (q.type == QuestionType.SHORT_ANSWER) g.violet else g.sky
                                 )
                                 if (proposal.ttsEnabled && q.prompt.isNotBlank()) {
+                                    val fullPromptKey = "lt_prompt_full_${vm.currentIndex}"
                                     IconButton(
                                         onClick = {
                                             container.ttsHelper.speak(
                                                 q.prompt,
                                                 proposal.ttsLocale.ifBlank { "en-US" },
-                                                settings.ttsSpeechRate
+                                                settings.ttsSpeechRate,
+                                                speakKey = fullPromptKey
                                             )
                                         },
                                         modifier = Modifier.size(36.dp)
@@ -285,19 +296,58 @@ fun LevelTestScreen(
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
-                            Text(q.prompt, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            TappableTtsText(
+                                text = q.prompt,
+                                keyPrefix = "lt_prompt_${vm.currentIndex}",
+                                ttsEnabled = proposal.ttsEnabled,
+                                activeSpeakKey = activeSpeakKey,
+                                onSpeakWord = { word, key ->
+                                    container.ttsHelper.speak(
+                                        text = word,
+                                        localeTag = proposal.ttsLocale.ifBlank { "en-US" },
+                                        speechRate = settings.ttsSpeechRate,
+                                        speakKey = key
+                                    )
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (proposal.ttsEnabled) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "💡 단어를 탭하면 개별 발음을 들을 수 있어요.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = g.sky,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
 
                     if (q.type == QuestionType.MULTIPLE_CHOICE && q.choices.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             q.choices.forEachIndexed { idx, choice ->
+                                val choiceKey = "lt_choice_${vm.currentIndex}_$idx"
                                 ChoiceTileCard(
                                     letter = letters.getOrElse(idx) { "${idx + 1}" },
                                     text = choice,
                                     state = ChoiceVisualState.IDLE,
                                     enabled = true,
-                                    onClick = { vm.submitAnswer(q, choice) }
+                                    onClick = {
+                                        container.ttsHelper.stop()
+                                        vm.submitAnswer(q, choice)
+                                    },
+                                    onSpeakChoice = if (proposal.ttsEnabled) {
+                                        {
+                                            container.ttsHelper.speak(
+                                                text = choice,
+                                                localeTag = proposal.ttsLocale.ifBlank { "en-US" },
+                                                speechRate = settings.ttsSpeechRate,
+                                                speakKey = choiceKey
+                                            )
+                                        }
+                                    } else null,
+                                    isSpeakingChoice = activeSpeakKey == choiceKey
                                 )
                             }
                         }

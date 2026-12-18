@@ -41,6 +41,9 @@ import com.lvupme.app.ui.theme.game
 fun ExamWrongAnswersBottomSheet(
     title: String,
     wrongItems: List<ExamWrongItemDto>,
+    ttsEnabled: Boolean = false,
+    activeSpeakKey: String? = null,
+    onSpeakWord: (String, String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -136,8 +139,12 @@ fun ExamWrongAnswersBottomSheet(
                                         containerColor = g.coralSoft,
                                         contentColor = g.coral
                                     )
-                                    Text(
+                                    TappableTtsText(
                                         text = item.prompt,
+                                        keyPrefix = "wrong_prompt_${item.questionNumber}",
+                                        ttsEnabled = ttsEnabled,
+                                        activeSpeakKey = activeSpeakKey,
+                                        onSpeakWord = onSpeakWord,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.ExtraBold,
                                         modifier = Modifier.weight(1f)
@@ -183,8 +190,14 @@ fun ExamWrongAnswersBottomSheet(
                                             contentDescription = null,
                                             tint = g.emerald
                                         )
-                                        Text(
-                                            text = "정답: ${item.correctAnswer}",
+                                        val ansPrefix = "정답: "
+                                        TappableTtsText(
+                                            text = "$ansPrefix${item.correctAnswer}",
+                                            keyPrefix = "wrong_ans_${item.questionNumber}",
+                                            nonTappablePrefixLength = ansPrefix.length,
+                                            ttsEnabled = ttsEnabled,
+                                            activeSpeakKey = activeSpeakKey,
+                                            onSpeakWord = onSpeakWord,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = g.emerald

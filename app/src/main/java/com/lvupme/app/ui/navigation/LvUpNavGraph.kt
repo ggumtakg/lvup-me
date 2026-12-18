@@ -21,6 +21,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,6 +40,7 @@ import androidx.navigation.navArgument
 import com.lvupme.app.AppContainer
 import com.lvupme.app.ui.exam.ExamScreen
 import com.lvupme.app.ui.home.HomeScreen
+import com.lvupme.app.ui.onboarding.CurriculumEditScreen
 import com.lvupme.app.ui.onboarding.LevelTestScreen
 import com.lvupme.app.ui.onboarding.OnboardingChatScreen
 import com.lvupme.app.ui.onboarding.OnboardingProposal
@@ -53,6 +58,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val ONBOARDING_CHAT = "onboarding_chat"
     const val LEVEL_TEST = "level_test/{proposalJson}"
+    const val CURRICULUM_EDIT = "curriculum_edit/{subjectId}"
     const val STUDY = "study/{subjectId}?cardId={cardId}&unitId={unitId}&extraPractice={extraPractice}"
     const val EXAM = "exam/{subjectId}?unitId={unitId}"
 
@@ -80,6 +86,9 @@ object Routes {
 
     fun exam(subjectId: Long, unitId: Long = -1L) =
         "exam/$subjectId?unitId=$unitId"
+
+    fun curriculumEdit(subjectId: Long) =
+        "curriculum_edit/$subjectId"
 }
 
 @Composable
@@ -94,6 +103,8 @@ fun LvUpNavGraph(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val showBottomBar = currentRoute in listOf(Routes.HOME, Routes.STATS, Routes.SETTINGS)
+    var settingsResetTick by rememberSaveable { mutableIntStateOf(0) }
+    var pendingOpenAiSettings by rememberSaveable { mutableStateOf(false) }
 
     val navigateToTopLevelTab: (String) -> Unit = { targetRoute ->
         val activeRoute = navController.currentDestination?.route
@@ -117,6 +128,11 @@ fun LvUpNavGraph(
                 }
             }
         }
+    }
+
+    val openAiApiSettings: () -> Unit = {
+        pendingOpenAiSettings = true
+        navigateToTopLevelTab(Routes.SETTINGS)
     }
 
     val safePopBack: (NavBackStackEntry) -> Unit = { entry ->
@@ -189,7 +205,14 @@ fun LvUpNavGraph(
                         )
                         NavigationBarItem(
                             selected = currentRoute == Routes.SETTINGS,
-                            onClick = { navigateToTopLevelTab(Routes.SETTINGS) },
+                            onClick = {
+                                if (currentRoute == Routes.SETTINGS) {
+                                    settingsResetTick++
+                                } else {
+                                    pendingOpenAiSettings = false
+                                    navigateToTopLevelTab(Routes.SETTINGS)
+                                }
+                            },
                             colors = navItemColors,
                             icon = { Icon(Icons.Default.Settings, contentDescription = "설정") },
                             label = { Text("설정", fontWeight = FontWeight.Bold) }
@@ -214,7 +237,10 @@ fun LvUpNavGraph(
                     onOpenExam = { id, unitId ->
                         safeNavigate(entry, Routes.exam(id, unitId = unitId ?: -1L))
                     },
-                    onOpenSettings = { navigateToTopLevelTab(Routes.SETTINGS) }
+                    onOpenSettings = openAiApiSettings,
+                    onEditCurriculum = { id ->
+                        safeNavigate(entry, Routes.curriculumEdit(id))
+                    }
                 )
             }
             composable(Routes.STATS) { entry ->
@@ -229,13 +255,38 @@ fun LvUpNavGraph(
                 )
             }
             composable(Routes.SETTINGS) {
-                SettingsScreen(container = container)
+                SettingsScreen(
+                    container = container,
+                    resetToRootTick = settingsResetTick,
+                    openAiSettings = pendingOpenAiSettings,
+                    onOpenAiSettingsConsumed = { pendingOpenAiSettings = false }
+                )
+            }
+            composable(
+                route = Routes.CURRICULUM_EDIT,
+                arguments = listOf(navArgument("subjectId") { type = NavType.LongType })
+            ) { entry ->
+                val subjectId = entry.arguments?.getLong("subjectId") ?: return@composable
+                CurriculumEditScreen(
+                    container = container,
+                    subjectId = subjectId,
+                    onBack = { safePopBack(entry) },
+                    onOpenSettings = openAiApiSettings,
+                    onAppliedAndStartStudy = { revisedSubjectId ->
+                        if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            navController.navigate(Routes.study(revisedSubjectId)) {
+                                popUpTo(Routes.HOME) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                )
             }
             composable(Routes.ONBOARDING_CHAT) { entry ->
                 OnboardingChatScreen(
                     container = container,
                     onBack = { safePopBack(entry) },
-                    onOpenSettings = { navigateToTopLevelTab(Routes.SETTINGS) },
+                    onOpenSettings = openAiApiSettings,
                     onProceedToLevelTest = { proposal ->
                         safeNavigate(entry, Routes.levelTest(proposal))
                     }
@@ -290,6 +341,9 @@ fun LvUpNavGraph(
                     onBack = { safePopBack(entry) },
                     onOpenExam = { id, targetUnitId ->
                         safeNavigate(entry, Routes.exam(id, unitId = targetUnitId ?: -1L))
+                    },
+                    onEditCurriculum = { id ->
+                        safeNavigate(entry, Routes.curriculumEdit(id))
                     }
                 )
             }
@@ -316,6 +370,9 @@ fun LvUpNavGraph(
                                 launchSingleTop = true
                             }
                         }
+                    },
+                    onEditCurriculum = { id ->
+                        safeNavigate(entry, Routes.curriculumEdit(id))
                     }
                 )
             }

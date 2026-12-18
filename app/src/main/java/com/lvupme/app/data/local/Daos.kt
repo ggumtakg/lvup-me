@@ -79,6 +79,9 @@ interface CurriculumDao {
 
     @Update
     suspend fun update(unit: CurriculumUnitEntity)
+
+    @Query("DELETE FROM curriculum_units WHERE subjectId = :subjectId AND status != 'COMPLETED'")
+    suspend fun deleteUncompletedBySubject(subjectId: Long)
 }
 
 @Dao

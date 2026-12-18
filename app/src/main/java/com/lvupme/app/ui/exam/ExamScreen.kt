@@ -67,6 +67,7 @@ import com.lvupme.app.domain.AnswerGrader
 import com.lvupme.app.ui.components.CurriculumExpansionDialog
 import com.lvupme.app.ui.components.CurriculumUnitsBottomSheet
 import com.lvupme.app.ui.components.ExamWrongAnswersBottomSheet
+import com.lvupme.app.ui.components.TappableTtsText
 import com.lvupme.app.ui.theme.ChoiceTileCard
 import com.lvupme.app.ui.theme.ChoiceVisualState
 import com.lvupme.app.ui.theme.ChunkyProgressBar
@@ -88,7 +89,8 @@ fun ExamScreen(
     subjectId: Long,
     initialUnitId: Long? = null,
     onBack: () -> Unit,
-    onGoStudy: (subjectId: Long, unitId: Long?, extraPractice: Boolean) -> Unit
+    onGoStudy: (subjectId: Long, unitId: Long?, extraPractice: Boolean) -> Unit,
+    onEditCurriculum: (subjectId: Long) -> Unit = {}
 ) {
     val vm: ExamViewModel = viewModel(
         key = "exam_${subjectId}_${initialUnitId ?: 0L}",
@@ -102,6 +104,7 @@ fun ExamScreen(
     }.collectAsState(initial = null)
     val pastExams by container.learningRepository.observeExams(subjectId).collectAsState(initial = emptyList())
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
+    val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
     var showUnitsSheet by remember { mutableStateOf(false) }
     var showExpansionDialog by rememberSaveable { mutableStateOf(false) }
     var wrongSheetData by remember { mutableStateOf<Pair<String, List<ExamWrongItemDto>>?>(null) }
@@ -220,12 +223,14 @@ fun ExamScreen(
                                     contentColor = if (q.type == QuestionType.SHORT_ANSWER) g.violet else g.sky
                                 )
                                 if (subject?.ttsEnabled == true && q.prompt.isNotBlank()) {
+                                    val fullPromptKey = "exam_prompt_full_${vm.currentIndex}"
                                     IconButton(
                                         onClick = {
                                             container.ttsHelper.speak(
                                                 q.prompt,
                                                 subject?.ttsLocale ?: "en-US",
-                                                settings.ttsSpeechRate
+                                                settings.ttsSpeechRate,
+                                                speakKey = fullPromptKey
                                             )
                                         },
                                         modifier = Modifier.size(36.dp)
@@ -240,19 +245,60 @@ fun ExamScreen(
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
-                            Text(q.prompt, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            val examTtsEnabled = subject?.ttsEnabled == true
+                            TappableTtsText(
+                                text = q.prompt,
+                                keyPrefix = "exam_prompt_${vm.currentIndex}",
+                                ttsEnabled = examTtsEnabled,
+                                activeSpeakKey = activeSpeakKey,
+                                onSpeakWord = { word, key ->
+                                    container.ttsHelper.speak(
+                                        text = word,
+                                        localeTag = subject?.ttsLocale ?: "en-US",
+                                        speechRate = settings.ttsSpeechRate,
+                                        speakKey = key
+                                    )
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (examTtsEnabled) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "💡 단어를 탭하면 개별 발음을 들을 수 있어요.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = g.sky,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
 
                     if (q.type == QuestionType.MULTIPLE_CHOICE && q.choices.isNotEmpty()) {
+                        val examTtsEnabled = subject?.ttsEnabled == true
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             q.choices.forEachIndexed { idx, choice ->
+                                val choiceKey = "exam_choice_${vm.currentIndex}_$idx"
                                 ChoiceTileCard(
                                     letter = letters.getOrElse(idx) { "${idx + 1}" },
                                     text = choice,
                                     state = ChoiceVisualState.IDLE,
                                     enabled = true,
-                                    onClick = { vm.submitExamAnswer(q, choice) }
+                                    onClick = {
+                                        container.ttsHelper.stop()
+                                        vm.submitExamAnswer(q, choice)
+                                    },
+                                    onSpeakChoice = if (examTtsEnabled) {
+                                        {
+                                            container.ttsHelper.speak(
+                                                text = choice,
+                                                localeTag = subject?.ttsLocale ?: "en-US",
+                                                speechRate = settings.ttsSpeechRate,
+                                                speakKey = choiceKey
+                                            )
+                                        }
+                                    } else null,
+                                    isSpeakingChoice = activeSpeakKey == choiceKey
                                 )
                             }
                         }
@@ -727,7 +773,20 @@ fun ExamScreen(
         ExamWrongAnswersBottomSheet(
             title = sheetTitle,
             wrongItems = items,
-            onDismiss = { wrongSheetData = null }
+            ttsEnabled = subject?.ttsEnabled == true,
+            activeSpeakKey = activeSpeakKey,
+            onSpeakWord = { word, key ->
+                container.ttsHelper.speak(
+                    text = word,
+                    localeTag = subject?.ttsLocale ?: "en-US",
+                    speechRate = settings.ttsSpeechRate,
+                    speakKey = key
+                )
+            },
+            onDismiss = {
+                container.ttsHelper.stop()
+                wrongSheetData = null
+            }
         )
     }
 
@@ -745,6 +804,10 @@ fun ExamScreen(
                 vm.selectExamUnit(unitId)
             },
             onExpandCurriculum = { showExpansionDialog = true },
+            onEditCurriculumWithAi = {
+                container.ttsHelper.stop()
+                onEditCurriculum(subjectId)
+            },
             onReturnToActiveProgress = if (vm.isRetakeCompletedUnit && !vm.allUnitsCompleted) {
                 { vm.selectExamUnit(null) }
             } else null

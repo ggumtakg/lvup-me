@@ -410,6 +410,65 @@ class GeminiClient(
         )
     }
 
+    suspend fun curriculumRevisionChat(
+        subjectName: String,
+        currentSubTopic: String,
+        currentGoalSummary: String,
+        currentLevel: String,
+        completedUnitTitles: List<String>,
+        remainingUnitTitles: List<String>,
+        weakTopics: List<String>,
+        startOrderIndex: Int,
+        history: List<ChatMessageDto>
+    ): CurriculumRevisionReplyDto {
+        val completedText = completedUnitTitles.joinToString("\n") { "- $it" }.ifBlank { "없음 (아직 완료한 단원 없음)" }
+        val remainingText = remainingUnitTitles.joinToString("\n") { "- $it" }.ifBlank { "없음 (기존 단원을 모두 완료하여 새 단원 추가 가능)" }
+        val weakText = weakTopics.take(10).joinToString(", ").ifBlank { "없음" }
+        val system = """
+            당신은 모바일 학습 앱 'LvUp Me'의 전문 AI 커리큘럼 재설계 튜터입니다.
+            사용자와 한국어로 대화하며 '$subjectName' 과목의 **남은 미완료 단원들(${startOrderIndex}단원부터)**을 사용자의 요청에 맞게 수정·재구성하세요.
+
+            [현재 과목 상태]
+            - 과목명: $subjectName
+            - 현재 상세 분야: $currentSubTopic
+            - 현재 학습 목표: $currentGoalSummary
+            - 현재 수준: $currentLevel
+            - 이미 완료한 단원 (절대 삭제/변경되지 않고 그대로 보존됨):
+            $completedText
+            - 현재 남은 미완료 단원 (${startOrderIndex}단원부터 재구성 대상):
+            $remainingText
+            - 학습자의 취약 개념: $weakText
+
+            [핵심 설계 규칙]
+            1. 이미 완료한 단원들은 기기에 그대로 유지됩니다. 따라서 remainingUnits에는 반드시 **${startOrderIndex}단원부터 시작하는 남은 단원들만** 넣으세요(orderIndex는 ${startOrderIndex}부터 1씩 순차 증가).
+            2. **최대 단원 수 유연 확장 가능**: 기존 남은 단원 수(${remainingUnitTitles.size}개)에 제한받지 마세요! 사용자가 단원을 더 세분화하거나 추가 주제를 원하거나, 학습 목표 달성을 위해 더 많은 단원이 적합하다고 판단되면 **남은 단원 수를 자유롭게 늘려(예: 5~15개까지) 전체 커리큘럼 최대 단원 수를 확장**할 수 있습니다(반대로 핵심 압축을 요청하면 줄일 수도 있음).
+            3. 이미 완료한 단원 제목과 중복되지 않도록 구성하세요.
+            4. 사용자의 요청이 구체적이면 첫 응답부터 즉시 readyToApply=true로 설정하고 완성도 높은 remainingUnits 초안을 함께 제시하세요. 요청이 모호할 때만 readyToApply=false로 짧게 질문하세요. 이후 사용자가 추가 수정을 요청하면 피드백을 반영해 remainingUnits를 다시 갱신하세요.
+            5. 상세 분야나 난이도 변경 요청이 있으면 updatedSubTopic, updatedGoalSummary, updatedLevel에 반영하고, 별도 변경이 없으면 현재 값을 유지하세요.
+
+            반드시 아래 JSON 스키마만 출력하세요:
+            {
+              "assistantReply": "친절한 한국어 안내 및 개편 포인트 설명",
+              "readyToApply": true,
+              "updatedSubTopic": "$currentSubTopic",
+              "updatedGoalSummary": "$currentGoalSummary",
+              "updatedLevel": "$currentLevel",
+              "changeSummary": "이번 커리큘럼 재구성 핵심 요약 한 줄",
+              "remainingUnits": [
+                { "orderIndex": $startOrderIndex, "title": "새 단원 제목", "description": "이 단원에서 익힐 핵심 내용 한 줄" }
+              ]
+            }
+        """.trimIndent()
+
+        val contents = history.map { msg ->
+            ContentObj(
+                role = if (msg.role == "user") "user" else "model",
+                parts = listOf(PartObj(text = msg.content))
+            )
+        }
+        return requestJson(systemPrompt = system, contents = contents, temperature = 0.55)
+    }
+
     suspend fun generateUnitContentBatch(
         subject: String,
         subTopic: String,

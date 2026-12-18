@@ -3,6 +3,7 @@ package com.lvupme.app.data.repository
 import android.content.Context
 import androidx.glance.appwidget.updateAll
 import androidx.room.withTransaction
+import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.AttemptLogEntity
 import com.lvupme.app.data.local.CurriculumUnitEntity
 import com.lvupme.app.data.local.ExamSessionEntity
@@ -16,6 +17,7 @@ import com.lvupme.app.data.local.ReviewStateEntity
 import com.lvupme.app.data.local.SettingsRepository
 import com.lvupme.app.data.local.SubjectEntity
 import com.lvupme.app.data.local.UnitStatus
+import com.lvupme.app.data.remote.CurriculumUnitDraftDto
 import com.lvupme.app.data.remote.GeneratedCardDto
 import com.lvupme.app.data.remote.GeminiClient
 import com.lvupme.app.data.remote.LevelEvaluationDto
@@ -113,6 +115,34 @@ data class CurriculumExpansionResult(
     val nextLevel: String,
     val summaryMessage: String,
     val addedUnits: List<CurriculumUnitEntity>
+)
+
+data class CurriculumRevisionSnapshot(
+    val subject: SubjectEntity,
+    val completedUnits: List<CurriculumUnitEntity>,
+    val remainingUnits: List<CurriculumUnitEntity>,
+    val weakTopics: List<String>
+) {
+    val nextStartOrderIndex: Int
+        get() = (completedUnits.maxOfOrNull { it.orderIndex } ?: 0) + 1
+
+    val totalUnitsCount: Int
+        get() = completedUnits.size + remainingUnits.size
+}
+
+data class CurriculumRevisionApplyResult(
+    val preservedCompletedCount: Int,
+    val previousTotalUnits: Int,
+    val newTotalUnits: Int,
+    val addedRemainingUnits: List<CurriculumUnitEntity>,
+    val updatedLevel: String
+)
+
+data class PrefetchBatchSummary(
+    val generatedUnits: Int,
+    val generatedCards: Int,
+    val alreadyReadyUnits: Int,
+    val targetUnitTotal: Int
 )
 
 sealed interface CurriculumExpansionUiState {
@@ -543,6 +573,122 @@ class LearningRepository(
             )
         }
 
+    suspend fun getCurriculumRevisionSnapshot(subjectId: Long): CurriculumRevisionSnapshot? {
+        val subject = db.subjectDao().getById(subjectId) ?: return null
+        val units = db.curriculumDao().getUnits(subjectId).sortedBy { it.orderIndex }
+        val completed = units.filter { it.status == UnitStatus.COMPLETED }
+        val remaining = units.filter { it.status != UnitStatus.COMPLETED }
+        val cardsById = db.cardDao().getBySubject(subjectId).associateBy { it.id }
+        val weakTopics = db.reviewDao().getBySubject(subjectId)
+            .filter { it.isWeak }
+            .sortedByDescending { it.wrongCount }
+            .mapNotNull { cardsById[it.cardId]?.title }
+            .distinct()
+            .take(10)
+        return CurriculumRevisionSnapshot(
+            subject = subject,
+            completedUnits = completed,
+            remainingUnits = remaining,
+            weakTopics = weakTopics
+        )
+    }
+
+    /**
+     * Preserves all COMPLETED units (and their learning cards, quiz questions, and SRS review states)
+     * while replacing only the remaining uncompleted units with [draftRemainingUnits] starting right after
+     * the last completed unit. Supports increasing (or decreasing) total unit count dynamically.
+     */
+    suspend fun applyRevisedRemainingCurriculum(
+        subjectId: Long,
+        updatedSubTopic: String,
+        updatedGoalSummary: String,
+        updatedLevel: String,
+        draftRemainingUnits: List<CurriculumUnitDraftDto>
+    ): CurriculumRevisionApplyResult = expansionMutex.withLock {
+        val rawClean = draftRemainingUnits
+            .filter { it.title.isNotBlank() }
+            .sortedBy { it.orderIndex }
+            .distinctBy { it.title.trim().lowercase() }
+            .take(MAX_REVISED_REMAINING_UNITS)
+        require(rawClean.isNotEmpty()) {
+            "적용할 새 단원이 없습니다. AI와 대화를 통해 재구성할 단원을 먼저 생성해 주세요."
+        }
+
+        val applyResult = prefetchMutex.withLock {
+            withContext(NonCancellable) {
+                db.withTransaction {
+                    val latestSubject = db.subjectDao().getById(subjectId)
+                        ?: error("과목을 찾을 수 없습니다.")
+                    val currentUnits = db.curriculumDao().getUnits(subjectId).sortedBy { it.orderIndex }
+                    val completedUnits = currentUnits.filter { it.status == UnitStatus.COMPLETED }
+                    val completedTitleSet = completedUnits.mapTo(HashSet()) { it.title.trim().lowercase() }
+
+                    val deduplicated = rawClean
+                        .filterNot { it.title.trim().lowercase() in completedTitleSet }
+                        .ifEmpty {
+                            rawClean.map { draft ->
+                                draft.copy(title = "${draft.title.trim()} (심화)")
+                            }
+                        }
+
+                    // Ensure completed units have contiguous 1..K orderIndex before appending remaining units
+                    completedUnits.forEachIndexed { idx, compUnit ->
+                        val expectedOrder = idx + 1
+                        if (compUnit.orderIndex != expectedOrder) {
+                            db.curriculumDao().update(compUnit.copy(orderIndex = expectedOrder))
+                        }
+                    }
+
+                    val startOrder = completedUnits.size + 1
+                    db.curriculumDao().deleteUncompletedBySubject(subjectId)
+
+                    val newEntities = deduplicated.mapIndexed { idx, draft ->
+                        CurriculumUnitEntity(
+                            subjectId = subjectId,
+                            orderIndex = startOrder + idx,
+                            title = draft.title.trim(),
+                            description = draft.description.trim(),
+                            status = if (idx == 0) UnitStatus.ACTIVE else UnitStatus.LOCKED,
+                            isPrefetched = false
+                        )
+                    }
+                    val insertedIds = db.curriculumDao().insertAll(newEntities)
+                    val insertedEntities = newEntities.zip(insertedIds) { entity, id -> entity.copy(id = id) }
+
+                    val nextSubTopic = updatedSubTopic.trim().ifBlank { latestSubject.subTopic }
+                    val nextGoal = updatedGoalSummary.trim().ifBlank { latestSubject.goalSummary }
+                    val nextLevel = updatedLevel.trim().ifBlank { latestSubject.userLevel }
+                    if (nextSubTopic != latestSubject.subTopic ||
+                        nextGoal != latestSubject.goalSummary ||
+                        nextLevel != latestSubject.userLevel
+                    ) {
+                        db.subjectDao().update(
+                            latestSubject.copy(
+                                subTopic = nextSubTopic,
+                                goalSummary = nextGoal,
+                                userLevel = nextLevel
+                            )
+                        )
+                    }
+
+                    CurriculumRevisionApplyResult(
+                        preservedCompletedCount = completedUnits.size,
+                        previousTotalUnits = currentUnits.size,
+                        newTotalUnits = completedUnits.size + insertedEntities.size,
+                        addedRemainingUnits = insertedEntities,
+                        updatedLevel = nextLevel
+                    )
+                }
+            }
+        }
+
+        clearCurriculumExpansionState(subjectId)
+        runCatching { ensureActiveUnitPrefetched(subjectId) }
+        syncLockScreenNotification(forcePostIfEnabled = false)
+        refreshWidget()
+        applyResult
+    }
+
     suspend fun setMainWidgetSubject(subjectId: Long) {
         db.subjectDao().setMainWidgetSubject(subjectId)
         settingsRepository.updateSettings { it.copy(widgetCardIndex = 0) }
@@ -612,40 +758,64 @@ class LearningRepository(
         return savedCount
     }
 
-    suspend fun prefetchUpcomingForAllSubjects(): Int = prefetchMutex.withLock {
-        var totalGenerated = 0
+    suspend fun prefetchUpcomingForAllSubjectsDetailed(): PrefetchBatchSummary = prefetchMutex.withLock {
+        var generatedUnits = 0
+        var generatedCards = 0
+        var alreadyReadyUnits = 0
+        var targetUnitTotal = 0
         val subjects = db.subjectDao().getAll()
-        val batchSize = settingsRepository.getSettings().prefetchBatchSize
+        val settings = settingsRepository.getSettings()
+        val batchSize = settings.prefetchBatchSize
+        val aheadUnitCount = settings.prefetchAheadUnitCount
+
         for (subject in subjects) {
             val units = db.curriculumDao().getUnits(subject.id)
-            val active = units.firstOrNull { it.status == UnitStatus.ACTIVE } ?: continue
-            val nextLocked = units.firstOrNull { it.orderIndex == active.orderIndex + 1 }
-            for (unit in listOfNotNull(active, nextLocked)) {
-                val existing = db.cardDao().getByUnit(unit.id)
-                if (unit.isPrefetched && existing.isNotEmpty()) continue
+            val targetUnits = selectTargetUnitsForPrefetch(units, aheadUnitCount)
+            targetUnitTotal += targetUnits.size
+
+            for (unit in targetUnits) {
+                val latestUnit = db.curriculumDao().getById(unit.id) ?: continue
+                if (latestUnit.status == UnitStatus.COMPLETED) continue
+                val existing = db.cardDao().getByUnit(latestUnit.id)
+                if (existing.isNotEmpty() && (latestUnit.isPrefetched || existing.size >= batchSize)) {
+                    if (!latestUnit.isPrefetched) {
+                        db.curriculumDao().update(latestUnit.copy(isPrefetched = true))
+                    }
+                    alreadyReadyUnits++
+                    continue
+                }
                 val subjectExistingTitles = db.cardDao().getBySubject(subject.id)
                     .filter { !it.isAiReinforced }
-                    .takeLast(60)
+                    .takeLast(80)
                     .map { it.title }
                 val batch = geminiClient.generateUnitContentBatch(
                     subject = subject.name,
                     subTopic = subject.subTopic,
                     userLevel = subject.userLevel,
-                    unitTitle = unit.title,
-                    unitDescription = unit.description,
+                    unitTitle = latestUnit.title,
+                    unitDescription = latestUnit.description,
                     count = batchSize,
                     existingTitles = subjectExistingTitles
                 )
-                val saved = saveGeneratedCards(subject.id, unit, batch.cards)
+                val saved = saveGeneratedCards(subject.id, latestUnit, batch.cards)
                 if (saved > 0) {
-                    db.curriculumDao().update(unit.copy(isPrefetched = true))
-                    totalGenerated += saved
+                    db.curriculumDao().update(latestUnit.copy(isPrefetched = true))
+                    generatedUnits++
+                    generatedCards += saved
                 }
             }
         }
-        if (totalGenerated > 0) refreshWidget()
-        totalGenerated
+        if (generatedCards > 0) refreshWidget()
+        PrefetchBatchSummary(
+            generatedUnits = generatedUnits,
+            generatedCards = generatedCards,
+            alreadyReadyUnits = alreadyReadyUnits,
+            targetUnitTotal = targetUnitTotal
+        )
     }
+
+    suspend fun prefetchUpcomingForAllSubjects(): Int =
+        prefetchUpcomingForAllSubjectsDetailed().generatedCards
 
     private fun hasCompleteQuestion(dto: GeneratedCardDto): Boolean {
         val hasMc = dto.multipleChoice.answerText.isNotBlank() && dto.multipleChoice.prompt.isNotBlank()
@@ -1462,5 +1632,31 @@ class LearningRepository(
 
     suspend fun refreshWidget() {
         runCatching { LvUpWidget().updateAll(context) }
+    }
+
+    companion object {
+        const val MAX_REVISED_REMAINING_UNITS = 15
+
+        /**
+         * Selects the currently ACTIVE unit plus up to [aheadUnitCount] (clamped 1..5) subsequent LOCKED units.
+         * Strictly bounded by actual existing units in [units] so prefetch never exceeds the subject's maximum unit count,
+         * and returns emptyList() when all units are already COMPLETED.
+         */
+        fun selectTargetUnitsForPrefetch(
+            units: List<CurriculumUnitEntity>,
+            aheadUnitCount: Int
+        ): List<CurriculumUnitEntity> {
+            if (units.isEmpty()) return emptyList()
+            val sorted = units.sortedBy { it.orderIndex }
+            val active = sorted.firstOrNull { it.status == UnitStatus.ACTIVE } ?: return emptyList()
+            val safeAhead = aheadUnitCount.coerceIn(
+                AppSettings.MIN_PREFETCH_AHEAD_UNITS,
+                AppSettings.MAX_PREFETCH_AHEAD_UNITS
+            )
+            val upcomingLocked = sorted
+                .filter { it.orderIndex > active.orderIndex && it.status == UnitStatus.LOCKED }
+                .take(safeAhead)
+            return listOf(active) + upcomingLocked
+        }
     }
 }

@@ -31,6 +31,7 @@ data class AppSettings(
     val prefetchEnabled: Boolean = true,
     val prefetchWifiOnly: Boolean = true,
     val prefetchBatchSize: Int = 8,
+    val prefetchAheadUnitCount: Int = 1,
     val lockScreenNotifEnabled: Boolean = true,
     val lockScreenOngoing: Boolean = true,
     val lockScreenOverlayEnabled: Boolean = false,
@@ -50,6 +51,8 @@ data class AppSettings(
 ) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val MIN_PREFETCH_AHEAD_UNITS = 1
+        const val MAX_PREFETCH_AHEAD_UNITS = 5
         val VALID_MODEL_REGEX = Regex("^[a-zA-Z0-9._-]{2,80}$")
         val VALID_THEME_MODES = setOf("SYSTEM", "DARK", "LIGHT")
 
@@ -77,6 +80,7 @@ class SettingsRepository(private val context: Context) {
         val PREFETCH_ENABLED = booleanPreferencesKey("prefetch_enabled")
         val PREFETCH_WIFI_ONLY = booleanPreferencesKey("prefetch_wifi_only")
         val PREFETCH_BATCH_SIZE = intPreferencesKey("prefetch_batch_size")
+        val PREFETCH_AHEAD_UNITS = intPreferencesKey("prefetch_ahead_unit_count")
         val LOCKSCREEN_ENABLED = booleanPreferencesKey("lockscreen_notif_enabled")
         val LOCKSCREEN_ONGOING = booleanPreferencesKey("lockscreen_ongoing")
         val LOCKSCREEN_OVERLAY = booleanPreferencesKey("lockscreen_overlay_enabled")
@@ -107,6 +111,10 @@ class SettingsRepository(private val context: Context) {
         prefetchEnabled = this[Keys.PREFETCH_ENABLED] ?: true,
         prefetchWifiOnly = this[Keys.PREFETCH_WIFI_ONLY] ?: true,
         prefetchBatchSize = (this[Keys.PREFETCH_BATCH_SIZE] ?: 8).coerceIn(4, 20),
+        prefetchAheadUnitCount = (this[Keys.PREFETCH_AHEAD_UNITS] ?: 1).coerceIn(
+            AppSettings.MIN_PREFETCH_AHEAD_UNITS,
+            AppSettings.MAX_PREFETCH_AHEAD_UNITS
+        ),
         lockScreenNotifEnabled = this[Keys.LOCKSCREEN_ENABLED] ?: true,
         lockScreenOngoing = this[Keys.LOCKSCREEN_ONGOING] ?: true,
         lockScreenOverlayEnabled = this[Keys.LOCKSCREEN_OVERLAY] ?: false,
@@ -209,6 +217,10 @@ class SettingsRepository(private val context: Context) {
                 weakWrongThreshold = updated.weakWrongThreshold.coerceIn(1, 10),
                 checkpointPassPercent = updated.checkpointPassPercent.coerceIn(50, 100),
                 prefetchBatchSize = updated.prefetchBatchSize.coerceIn(4, 20),
+                prefetchAheadUnitCount = updated.prefetchAheadUnitCount.coerceIn(
+                    AppSettings.MIN_PREFETCH_AHEAD_UNITS,
+                    AppSettings.MAX_PREFETCH_AHEAD_UNITS
+                ),
                 lockScreenIntervalMinutes = updated.lockScreenIntervalMinutes.coerceIn(15, 360),
                 dndStartHour = updated.dndStartHour.coerceIn(0, 23),
                 dndEndHour = updated.dndEndHour.coerceIn(0, 23),
@@ -227,6 +239,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.PREFETCH_ENABLED] = sanitized.prefetchEnabled
             p[Keys.PREFETCH_WIFI_ONLY] = sanitized.prefetchWifiOnly
             p[Keys.PREFETCH_BATCH_SIZE] = sanitized.prefetchBatchSize
+            p[Keys.PREFETCH_AHEAD_UNITS] = sanitized.prefetchAheadUnitCount
             p[Keys.LOCKSCREEN_ENABLED] = sanitized.lockScreenNotifEnabled
             p[Keys.LOCKSCREEN_ONGOING] = sanitized.lockScreenOngoing
             p[Keys.LOCKSCREEN_OVERLAY] = sanitized.lockScreenOverlayEnabled
