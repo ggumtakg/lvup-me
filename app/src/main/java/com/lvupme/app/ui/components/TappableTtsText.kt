@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -22,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.lvupme.app.ui.theme.game
 
 data class TtsWordSpan(
@@ -33,11 +35,20 @@ data class TtsWordSpan(
 
 object TtsWordTokenizer {
     /**
-     * Matches speakable words across English, Korean, Japanese, Chinese, and numbers,
-     * preserving internal contractions/hyphens (e.g. "don't", "Friday's", "long-term", "user_id")
-     * while excluding surrounding punctuation and blank markers ("_____").
+     * Separates script families so:
+     * 1) English/SQL/code identifiers ("negotiate", "JOIN", "Don't", "long-term", "3.14", "C++", "C#")
+     *    never swallow attached Korean particles ("negotiate의" -> "negotiate" + "의"),
+     * 2) Spaceless Japanese/Chinese sentences split cleanly into Katakana, Kanji, and Hiragana runs,
+     * 3) Surrounding punctuation and blank placeholders ("_____") are excluded.
      */
-    private val WORD_REGEX = Regex("""[\p{L}\p{N}]+(?:['’\-_.][\p{L}\p{N}]+)*""")
+    private val WORD_REGEX = Regex(
+        """[A-Za-z0-9\u00C0-\u024F]+(?:['’\-_.][A-Za-z0-9\u00C0-\u024F]+)*(?:\+\+|#)?""" +
+            """|[\uAC00-\uD7A3\u3131-\u318E]+(?:['’\-_][\uAC00-\uD7A3\u3131-\u318E]+)*""" +
+            """|[\u30A0-\u30FF\u30FC]+""" +
+            """|[\u4E00-\u9FFF]+""" +
+            """|[\u3040-\u309F]+""" +
+            """|[\p{L}\p{N}]+"""
+    )
 
     fun extractWords(text: String, minStartOffset: Int = 0): List<TtsWordSpan> {
         if (text.isBlank()) return emptyList()
@@ -95,6 +106,7 @@ fun TappableTtsText(
     }
 
     val g = MaterialTheme.game
+    val slopPx = with(LocalDensity.current) { 10.dp.toPx() }
     val wordSpans = remember(text, nonTappablePrefixLength) {
         TtsWordTokenizer.extractWords(text, minStartOffset = nonTappablePrefixLength)
     }
@@ -132,24 +144,26 @@ fun TappableTtsText(
         }
     }
 
-    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var layoutResult by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
     val currentOnSpeakWord by rememberUpdatedState(onSpeakWord)
 
     val tapModifier = if (wordSpans.isNotEmpty()) {
-        Modifier.pointerInput(text, keyPrefix, wordSpans) {
+        Modifier.pointerInput(text, keyPrefix, wordSpans, slopPx) {
             detectTapGestures { pos ->
                 val layout = layoutResult ?: return@detectTapGestures
                 if (layout.lineCount == 0) return@detectTapGestures
                 val offset = layout.getOffsetForPosition(pos)
                 val line = layout.getLineForOffset(offset.coerceIn(0, text.length))
                 val withinHorizontalBounds =
-                    pos.x >= (layout.getLineLeft(line) - 10f) && pos.x <= (layout.getLineRight(line) + 10f)
+                    pos.x >= (layout.getLineLeft(line) - slopPx) && pos.x <= (layout.getLineRight(line) + slopPx)
                 val withinVerticalBounds =
-                    pos.y >= (layout.getLineTop(line) - 10f) && pos.y <= (layout.getLineBottom(line) + 10f)
+                    pos.y >= (layout.getLineTop(line) - slopPx) && pos.y <= (layout.getLineBottom(line) + slopPx)
                 if (!withinHorizontalBounds || !withinVerticalBounds) return@detectTapGestures
 
                 val hit = wordSpans.firstOrNull { offset >= it.start && offset < it.endExclusive }
-                    ?: wordSpans.firstOrNull { offset == it.endExclusive }
+                    ?: wordSpans.firstOrNull {
+                        offset == it.endExclusive && pos.x <= layout.getLineRight(line) + (slopPx * 0.5f)
+                    }
                 if (hit != null) {
                     currentOnSpeakWord(hit.word, "$keyPrefix:${hit.index}")
                 }

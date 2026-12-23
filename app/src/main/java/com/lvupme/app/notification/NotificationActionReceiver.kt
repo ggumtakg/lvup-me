@@ -6,6 +6,7 @@ import android.content.Intent
 import com.lvupme.app.LvUpMeApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
@@ -24,11 +25,15 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
             ACTION_NEXT_LOCKSCREEN_CARD -> {
                 val pendingResult = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
                         withTimeout(8_000L) {
                             val container = (context.applicationContext as LvUpMeApp).container
                             val settings = container.settingsRepository.getSettings()
+                            if (!settings.lockScreenNotifEnabled) {
+                                NotificationHelper.cancelLockScreenCard(context)
+                                return@withTimeout
+                            }
                             val cardTriple = container.learningRepository.getMainWidgetCard(advanceIndex = true)
                             if (cardTriple != null) {
                                 val (subject, _, card) = cardTriple

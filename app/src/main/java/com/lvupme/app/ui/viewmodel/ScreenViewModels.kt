@@ -82,6 +82,9 @@ class OnboardingChatViewModel(private val container: AppContainer) : ViewModel()
     fun sendMessage(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || isLoading) return
+        if (failedMessage != null && messages.lastOrNull()?.role == "user") {
+            messages.removeAt(messages.lastIndex)
+        }
         messages.add(ChatUiMessage(id = nextMsgId++, role = "user", content = trimmed))
         inputText = ""
         errorMsg = null
@@ -121,6 +124,7 @@ class OnboardingChatViewModel(private val container: AppContainer) : ViewModel()
                     readyProposal = null
                 }
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 errorMsg = e.message ?: "AI 응답 중 오류가 발생했습니다."
                 failedMessage = lastUserText
             }
@@ -191,6 +195,7 @@ class LevelTestViewModel(
                 }
                 isLoading = false
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 errorMsg = e.message ?: "수준 테스트 생성 실패"
                 isLoading = false
             }
@@ -203,7 +208,7 @@ class LevelTestViewModel(
         val correct = if (q.type == QuestionType.SHORT_ANSWER) {
             AnswerGrader.gradeShortAnswer(userAns, q.answerText, q.acceptedAnswers).isCorrect
         } else {
-            AnswerGrader.normalize(userAns) == AnswerGrader.normalize(q.answerText)
+            AnswerGrader.isMultipleChoiceMatch(userAns, q.answerText, q.choices)
         }
         answerRecords.add(Triple(q, userAns, correct))
         shortInput = ""
@@ -235,6 +240,7 @@ class LevelTestViewModel(
                 isLoading = false
                 container.soundEffectManager.playExamResult(passed = true)
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 errorMsg = e.message ?: "수준 평가 중 오류가 발생했습니다."
                 isLoading = false
             }
@@ -307,6 +313,8 @@ class StudyViewModel(
     var unitPracticedCount by mutableIntStateOf(0)
         private set
     var unitTotalCards by mutableIntStateOf(0)
+        private set
+    var anyActiveUnitCardAttempted by mutableStateOf(false)
         private set
     var allUnitsCompleted by mutableStateOf(false)
         private set
@@ -407,6 +415,7 @@ class StudyViewModel(
             return !isPastUnitReviewMode &&
                 !allUnitsCompleted &&
                 !showUnitCompleteGate &&
+                !anyActiveUnitCardAttempted &&
                 unitPracticedCount == 0 &&
                 u.id !in viewedTheoryUnitIds
         }
@@ -528,6 +537,7 @@ class StudyViewModel(
     fun switchToUnit(unitId: Long?) {
         cancelInFlightRecheck()
         modeToken++
+        lastAppliedFocusUnitId = unitId
         focusUnitId = unitId
         resetReviewRoundState()
         showUnitCompleteGate = false
@@ -670,6 +680,7 @@ class StudyViewModel(
         unitReadiness = readiness.readiness
         unitPracticedCount = readiness.practicedCards
         unitTotalCards = readiness.totalCards
+        anyActiveUnitCardAttempted = readiness.anyCardAttempted
         allUnitsCompleted = readiness.allUnitsCompleted
         isPastUnitReviewMode = readiness.isFocusUnitReview
         if (unitChanged) {
@@ -870,6 +881,9 @@ class StudyViewModel(
                     )
                 }
                 nextPinnedCardId = null
+                if (pinnedNow == null) {
+                    lastAppliedPinnedId = null
+                }
                 next to false
             }.onSuccess { (next, gated) ->
                 if (myQuestionToken != questionToken || myModeToken != modeToken) return@onSuccess
@@ -888,7 +902,12 @@ class StudyViewModel(
                     val settings = container.settingsRepository.getSettings()
                     val speakText = next.card.ttsText.ifBlank { next.card.title }
                     if (autoSpeak && sub != null && sub.ttsEnabled && settings.ttsAutoPlayDefault && speakText.isNotBlank()) {
-                        container.ttsHelper.speak(speakText, sub.ttsLocale, settings.ttsSpeechRate)
+                        container.ttsHelper.speak(
+                            text = speakText,
+                            localeTag = sub.ttsLocale,
+                            speechRate = settings.ttsSpeechRate,
+                            speakKey = "study_full_${next.card.id}"
+                        )
                     }
                 } else {
                     errorMsg = "표시할 학습 카드가 없습니다. 상단 새로고침 버튼으로 카드를 생성해 주세요."
@@ -906,7 +925,7 @@ class StudyViewModel(
         val scheduled = currentScheduled ?: return
         if (answered) return
         selectedChoice = choice
-        val correct = AnswerGrader.normalize(choice) == AnswerGrader.normalize(scheduled.question.answerText)
+        val correct = AnswerGrader.isMultipleChoiceMatch(choice, scheduled.question.answerText, shuffledChoices)
         val reason = scheduled.question.wrongReason.ifBlank { scheduled.card.microSummary }
         recordUiAndCommit(scheduled, correct, choice, reason, deferDbCommit = false)
     }
@@ -1036,8 +1055,15 @@ class StudyViewModel(
                 pendingCommit = PendingStudyCommit(scheduled, aiGrade.isCorrect, inputSnapshot)
                 ensurePendingCommitted(alreadyPlayedWeakCleared = wasWrong && predictedWeakCleared)
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 if (myQuestionToken != questionToken || myModeToken != modeToken) return@onFailure
-                feedbackReason = "AI 재채점 실패: ${e.message}"
+                val baseReason = feedbackReason
+                    .lineSequence()
+                    .filterNot { it.trim().startsWith("(AI 재채점 오류:") }
+                    .joinToString("\n")
+                    .trim()
+                val errSuffix = "(AI 재채점 오류: ${e.message})"
+                feedbackReason = if (baseReason.isBlank()) errSuffix else "$baseReason\n$errSuffix"
             }
             if (myQuestionToken == questionToken) {
                 isAiRechecking = false
@@ -1101,6 +1127,8 @@ class ExamViewModel(
 
     var isLoading by mutableStateOf(false)
         private set
+    var loadingStageText by mutableStateOf("시험을 준비하고 있어요...")
+        private set
     var errorMsg by mutableStateOf<String?>(null)
         private set
 
@@ -1117,6 +1145,7 @@ class ExamViewModel(
         private set
     val wrongItems = mutableStateListOf<ExamWrongItemDto>()
     private val ambiguousWrongQuestionNumbers = mutableSetOf<Int>()
+    private val rawQuestionRecords = mutableListOf<Triple<LevelTestQuestionDto, String, Boolean>>()
     var finishedResult by mutableStateOf<ExamSessionEntity?>(null)
         private set
     var lastWrongItems by mutableStateOf<List<ExamWrongItemDto>>(emptyList())
@@ -1155,6 +1184,7 @@ class ExamViewModel(
         correctCount = 0
         wrongItems.clear()
         ambiguousWrongQuestionNumbers.clear()
+        rawQuestionRecords.clear()
         activeChallengeUnitId = null
         errorMsg = null
     }
@@ -1221,12 +1251,14 @@ class ExamViewModel(
             return
         }
         unitInfoJob?.cancel()
+        loadingStageText = "단원 체크포인트 시험을 구성하고 있어요..."
         isLoading = true
         errorMsg = null
         finishedResult = null
         lastWrongItems = emptyList()
         wrongItems.clear()
         ambiguousWrongQuestionNumbers.clear()
+        rawQuestionRecords.clear()
         correctCount = 0
         currentIndex = 0
         shortInput = ""
@@ -1260,12 +1292,14 @@ class ExamViewModel(
     fun startMockExam() {
         if (isLoading || activeExamType != null) return
         unitInfoJob?.cancel()
+        loadingStageText = "AI가 실전 종합 모의시험 10문제를 출제하고 있어요..."
         isLoading = true
         errorMsg = null
         finishedResult = null
         lastWrongItems = emptyList()
         wrongItems.clear()
         ambiguousWrongQuestionNumbers.clear()
+        rawQuestionRecords.clear()
         correctCount = 0
         currentIndex = 0
         shortInput = ""
@@ -1295,12 +1329,14 @@ class ExamViewModel(
         if (isLoading || activeExamType != null) return
         unitInfoJob?.cancel()
         val resolvedUnitId = if (fullScope) null else (unitId ?: activeUnit?.id ?: targetUnitId)
+        loadingStageText = "AI가 심화 응용문제 8문제를 출제하고 있어요..."
         isLoading = true
         errorMsg = null
         finishedResult = null
         lastWrongItems = emptyList()
         wrongItems.clear()
         ambiguousWrongQuestionNumbers.clear()
+        rawQuestionRecords.clear()
         correctCount = 0
         currentIndex = 0
         shortInput = ""
@@ -1336,8 +1372,9 @@ class ExamViewModel(
             ok = local.isCorrect
             offerAiRecheck = !local.isCorrect && local.shouldOfferAiRecheck
         } else {
-            ok = AnswerGrader.normalize(userAns) == AnswerGrader.normalize(q.answerText)
+            ok = AnswerGrader.isMultipleChoiceMatch(userAns, q.answerText, q.choices)
         }
+        rawQuestionRecords.add(Triple(q, userAns.trim(), ok))
         if (ok) {
             correctCount++
         } else {
@@ -1373,6 +1410,12 @@ class ExamViewModel(
             val baseCorrect = correctCount
             val wrongCopy = wrongItems.toList()
             val ambiguousCopy = ambiguousWrongQuestionNumbers.toSet()
+            val rawRecordsCopy = rawQuestionRecords.toList()
+            loadingStageText = if (ambiguousCopy.isNotEmpty()) {
+                "주관식 답안 AI 의미 재채점 및 성취 분석 중..."
+            } else {
+                "시험 결과를 채점하고 AI 피드백을 작성하고 있어요..."
+            }
             isLoading = true
             // Complete & persist exam on appScope so rotation/back never drops results or unit unlock
             container.appScope.launch {
@@ -1382,6 +1425,23 @@ class ExamViewModel(
                         wrongItems = wrongCopy,
                         ambiguousQuestionNumbers = ambiguousCopy
                     )
+                    val remainingWrongNums = finalWrongs.mapTo(HashSet()) { it.questionNumber }
+                    val checkpointOutcomes = if (type == ExamType.UNIT_CHECKPOINT) {
+                        rawRecordsCopy.mapIndexedNotNull { idx, (ques, ansText, localOk) ->
+                            if (ques.cardId <= 0L) null
+                            else {
+                                val qNumber = idx + 1
+                                val finalOk = localOk || (qNumber !in remainingWrongNums)
+                                com.lvupme.app.data.repository.LearningRepository.CheckpointQuestionOutcome(
+                                    cardId = ques.cardId,
+                                    questionId = ques.questionId,
+                                    questionType = ques.type,
+                                    userInput = ansText,
+                                    isCorrect = finalOk
+                                )
+                            }
+                        }
+                    } else emptyList()
                     val finalCorrect = (baseCorrect + extraCorrect).coerceAtMost(totalQs)
                     val result = repo.completeExam(
                         subjectId = subjectId,
@@ -1389,7 +1449,9 @@ class ExamViewModel(
                         examType = type,
                         totalQuestions = totalQs,
                         correctCount = finalCorrect,
-                        wrongItems = finalWrongs
+                        wrongItems = finalWrongs,
+                        checkpointOutcomes = checkpointOutcomes,
+                        backgroundScope = container.appScope
                     )
                     // If an active unit passed checkpoint, advance to the newly unlocked active unit (targetUnitId = null).
                     // If retaking a past completed unit or running advanced challenge, preserve current targetUnitId.
@@ -1495,6 +1557,9 @@ class CurriculumRevisionViewModel(
     fun sendMessage(rawText: String) {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty() || isChatLoading || isApplying) return
+        if (failedMessage != null && messages.lastOrNull()?.role == "user") {
+            messages.removeAt(messages.lastIndex)
+        }
         messages.add(ChatUiMessage(id = nextMsgId++, role = "user", content = trimmed))
         inputText = ""
         errorMsg = null
@@ -1546,6 +1611,8 @@ class CurriculumRevisionViewModel(
                     editSubTopic = reply.updatedSubTopic.trim().ifBlank { baseSubject?.subTopic.orEmpty() }
                     editLevel = reply.updatedLevel.trim().ifBlank { baseSubject?.userLevel.orEmpty() }
                     pendingProposal = reply.copy(remainingUnits = validUnits)
+                } else {
+                    pendingProposal = null
                 }
             }.onFailure { e ->
                 if (e is CancellationException) throw e

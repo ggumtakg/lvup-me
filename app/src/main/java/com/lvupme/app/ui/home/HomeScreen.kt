@@ -107,7 +107,10 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val g = MaterialTheme.game
 
-    val dashboards by repo.observeSubjectDashboards().collectAsState(initial = emptyList())
+    val dashboardsState by remember {
+        repo.observeSubjectDashboards().map<List<com.lvupme.app.data.repository.SubjectDashboardItem>, List<com.lvupme.app.data.repository.SubjectDashboardItem>?> { it }
+    }.collectAsState(initial = null)
+    val dashboards = dashboardsState.orEmpty()
     val todayCount by repo.observeTodayCount().collectAsState(initial = 0)
     val streakDays by repo.observeStreakDays().collectAsState(initial = 0)
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
@@ -129,42 +132,35 @@ fun HomeScreen(
     var expandTargetSubjectId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showApiKeyGuideDialog by remember { mutableStateOf(false) }
 
-    val addSubjectSafely: () -> Unit = {
+    val ensureApiKeyOrGuide: (() -> Unit) -> Unit = { action ->
         val loadedKey = apiKeyState
         if (loadedKey != null) {
             if (loadedKey.isBlank()) {
                 showApiKeyGuideDialog = true
             } else {
-                onAddSubject()
+                action()
             }
         } else {
             scope.launch {
                 if (container.settingsRepository.getApiKey().isBlank()) {
                     showApiKeyGuideDialog = true
                 } else {
-                    onAddSubject()
+                    action()
                 }
             }
         }
     }
 
+    val addSubjectSafely: () -> Unit = {
+        ensureApiKeyOrGuide { onAddSubject() }
+    }
+
     val editCurriculumSafely: (Long) -> Unit = { targetSubjectId ->
-        val loadedKey = apiKeyState
-        if (loadedKey != null) {
-            if (loadedKey.isBlank()) {
-                showApiKeyGuideDialog = true
-            } else {
-                onEditCurriculum(targetSubjectId)
-            }
-        } else {
-            scope.launch {
-                if (container.settingsRepository.getApiKey().isBlank()) {
-                    showApiKeyGuideDialog = true
-                } else {
-                    onEditCurriculum(targetSubjectId)
-                }
-            }
-        }
+        ensureApiKeyOrGuide { onEditCurriculum(targetSubjectId) }
+    }
+
+    val expandCurriculumSafely: (Long) -> Unit = { targetSubjectId ->
+        ensureApiKeyOrGuide { expandTargetSubjectId = targetSubjectId }
     }
     var theoryTarget by remember { mutableStateOf<Pair<SubjectEntity, Long?>?>(null) }
     var theoryRetryKey by remember { mutableIntStateOf(0) }
@@ -345,7 +341,7 @@ fun HomeScreen(
                 )
             }
 
-            if (dashboards.isEmpty()) {
+            if (dashboardsState != null && dashboards.isEmpty()) {
                 item {
                     GamifiedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
@@ -436,7 +432,7 @@ fun HomeScreen(
                         onOpenUnits = { unitSheetSubject = item.subject },
                         onOpenTheory = { openTheory(item.subject, null) },
                         onEditCurriculum = { editCurriculumSafely(item.subject.id) },
-                        onExpandCurriculum = { expandTargetSubjectId = item.subject.id },
+                        onExpandCurriculum = { expandCurriculumSafely(item.subject.id) },
                         onDelete = { deleteTarget = item.subject }
                     )
                 }
@@ -463,7 +459,7 @@ fun HomeScreen(
                 openTheory(targetSubject, unitId)
             },
             onExpandCurriculum = {
-                expandTargetSubjectId = targetSubject.id
+                expandCurriculumSafely(targetSubject.id)
             },
             onEditCurriculumWithAi = {
                 editCurriculumSafely(targetSubject.id)

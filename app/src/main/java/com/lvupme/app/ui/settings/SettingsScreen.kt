@@ -41,6 +41,8 @@ import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -83,6 +85,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -130,9 +133,12 @@ fun SettingsScreen(
     container: AppContainer,
     resetToRootTick: Int = 0,
     openAiSettings: Boolean = false,
-    onOpenAiSettingsConsumed: () -> Unit = {}
+    onOpenAiSettingsConsumed: () -> Unit = {},
+    standaloneAiModal: Boolean = false,
+    onExitStandaloneModal: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
     val g = MaterialTheme.game
 
@@ -145,23 +151,34 @@ fun SettingsScreen(
     val updateState by updateManager.uiState.collectAsState()
     val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
 
-    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCategoryName by rememberSaveable {
+        mutableStateOf<String?>(if (standaloneAiModal) SettingsCategory.AI_API.name else null)
+    }
     val selectedCategory = selectedCategoryName?.let { name ->
         SettingsCategory.entries.firstOrNull { it.name == name }
     }
     var lastHandledResetTick by rememberSaveable { mutableIntStateOf(resetToRootTick) }
 
     var apiKeyInput by rememberSaveable { mutableStateOf("") }
+    var apiKeyVisible by rememberSaveable { mutableStateOf(false) }
     var modelInput by rememberSaveable { mutableStateOf("") }
     var lastSyncedStoredModel by rememberSaveable { mutableStateOf<String?>(null) }
     var availableModels by remember { mutableStateOf<List<GeminiClient.GeminiModelInfo>>(emptyList()) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusTick by remember { mutableIntStateOf(0) }
-    var isBusy by remember { mutableStateOf(false) }
+    var isAiBusy by remember { mutableStateOf(false) }
+    var isPrefetchBusy by remember { mutableStateOf(false) }
+    var isBackupBusy by remember { mutableStateOf(false) }
     var showRestoreConfirmDialog by remember { mutableStateOf(false) }
+    var showUnsavedAiDialog by remember { mutableStateOf(false) }
     var hasNotifPerm by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val hasUnsavedAiChanges = selectedCategory == SettingsCategory.AI_API && (
+        apiKeyInput.trim() != storedApiKey.trim() ||
+            (loadedSettings != null && modelInput.trim().isNotBlank() && modelInput.trim() != settings.geminiModel)
+        )
 
     fun postStatus(msg: String) {
         statusMessage = msg
@@ -173,10 +190,22 @@ fun SettingsScreen(
         selectedCategoryName = cat.name
     }
 
-    fun returnToCategoryList() {
+    fun forceExitCurrentDetail() {
         container.ttsHelper.stop()
         statusMessage = null
-        selectedCategoryName = null
+        if (standaloneAiModal) {
+            onExitStandaloneModal()
+        } else {
+            selectedCategoryName = null
+        }
+    }
+
+    fun returnToCategoryList() {
+        if (hasUnsavedAiChanges) {
+            showUnsavedAiDialog = true
+        } else {
+            forceExitCurrentDetail()
+        }
     }
 
     BackHandler(enabled = selectedCategory != null) {
@@ -233,10 +262,10 @@ fun SettingsScreen(
     }
 
     fun applySettings(transform: (AppSettings) -> AppSettings) {
-        scope.launch {
+        container.appScope.launch {
             val previous = container.settingsRepository.getSettings()
             val updated = container.settingsRepository.updateSettings(transform)
-            WorkScheduler.syncDiff(context, previous, updated)
+            WorkScheduler.syncDiff(appContext, previous, updated)
         }
     }
 
@@ -271,24 +300,23 @@ fun SettingsScreen(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        if (isBusy) return@rememberLauncherForActivityResult
-        isBusy = true
+        if (isBackupBusy) return@rememberLauncherForActivityResult
+        isBackupBusy = true
         scope.launch {
-            runCatching {
+            val exportJob = container.appScope.async {
                 val jsonText = container.learningRepository.withExclusiveDataLock {
                     container.backupManager.exportJson()
                 }
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(jsonText.toByteArray(Charsets.UTF_8))
                     } ?: error("파일에 저장할 수 없습니다.")
                 }
-            }.onSuccess {
-                postStatus("백업 파일 저장 완료!")
-            }.onFailure {
-                postStatus("백업 실패: ${it.message}")
             }
-            isBusy = false
+            runCatching { exportJob.await() }
+                .onSuccess { postStatus("백업 파일 저장 완료!") }
+                .onFailure { postStatus("백업 실패: ${it.message}") }
+            isBackupBusy = false
         }
     }
 
@@ -296,8 +324,8 @@ fun SettingsScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        if (isBusy) return@rememberLauncherForActivityResult
-        isBusy = true
+        if (isBackupBusy) return@rememberLauncherForActivityResult
+        isBackupBusy = true
         scope.launch {
             runCatching {
                 val jsonText = withContext(Dispatchers.IO) {
@@ -333,7 +361,7 @@ fun SettingsScreen(
             }.onFailure {
                 postStatus("복원 실패: ${it.message}")
             }
-            isBusy = false
+            isBackupBusy = false
         }
     }
 
@@ -599,7 +627,15 @@ fun SettingsScreen(
                                     value = apiKeyInput,
                                     onValueChange = { apiKeyInput = it },
                                     label = { Text("Gemini API 키 (암호화 로컬 저장)") },
-                                    visualTransformation = PasswordVisualTransformation(),
+                                    visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                                            Icon(
+                                                imageVector = if (apiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = if (apiKeyVisible) "API 키 숨기기" else "API 키 표시"
+                                            )
+                                        }
+                                    },
                                     shape = RoundedCornerShape(14.dp),
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
@@ -617,13 +653,34 @@ fun SettingsScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     TactileButton(
                                         onClick = {
+                                            val rawModel = modelInput.trim().ifEmpty { settings.geminiModel }
+                                            val sanitized = AppSettings.sanitizeModel(rawModel)
+                                            val wasFallback = modelInput.trim().isNotEmpty() && sanitized != modelInput.trim()
+                                            modelInput = sanitized
+                                            lastSyncedStoredModel = sanitized
+                                            val keySnapshot = apiKeyInput
                                             scope.launch {
-                                                container.settingsRepository.saveApiKey(apiKeyInput)
-                                                val sanitized = AppSettings.sanitizeModel(modelInput)
-                                                modelInput = sanitized
-                                                lastSyncedStoredModel = sanitized
-                                                applySettings { it.copy(geminiModel = sanitized) }
-                                                postStatus("API 키와 모델($sanitized)이 안전하게 저장되었습니다.")
+                                                val saveJob = container.appScope.async {
+                                                    container.settingsRepository.saveApiKey(keySnapshot)
+                                                    val prev = container.settingsRepository.getSettings()
+                                                    val updated = container.settingsRepository.updateSettings {
+                                                        it.copy(geminiModel = sanitized)
+                                                    }
+                                                    WorkScheduler.syncDiff(appContext, prev, updated)
+                                                }
+                                                runCatching { saveJob.await() }
+                                                    .onSuccess {
+                                                        postStatus(
+                                                            if (wasFallback) {
+                                                                "유효하지 않은 모델명이 기본 모델($sanitized)로 보정되어 저장되었습니다."
+                                                            } else {
+                                                                "API 키와 모델($sanitized)이 안전하게 저장되었습니다."
+                                                            }
+                                                        )
+                                                    }
+                                                    .onFailure { e ->
+                                                        postStatus("저장 실패: ${e.message}")
+                                                    }
                                             }
                                         },
                                         style = TactileStyle.EMERALD,
@@ -633,8 +690,8 @@ fun SettingsScreen(
 
                                     TactileButton(
                                         onClick = {
-                                            if (isBusy) return@TactileButton
-                                            isBusy = true
+                                            if (isAiBusy) return@TactileButton
+                                            isAiBusy = true
                                             scope.launch {
                                                 val candidateKey = apiKeyInput.trim()
                                                 val sanitized = AppSettings.sanitizeModel(modelInput)
@@ -654,21 +711,21 @@ fun SettingsScreen(
                                                 }.onFailure { e ->
                                                     postStatus("연결 실패: ${e.message}")
                                                 }
-                                                isBusy = false
+                                                isAiBusy = false
                                             }
                                         },
-                                        enabled = !isBusy,
+                                        enabled = !isAiBusy,
                                         style = TactileStyle.SKY,
                                         height = 44.dp,
                                         modifier = Modifier.weight(1f)
-                                    ) { Text(if (isBusy) "확인 중..." else "연결 테스트", fontWeight = FontWeight.ExtraBold) }
+                                    ) { Text(if (isAiBusy) "확인 중..." else "연결 테스트", fontWeight = FontWeight.ExtraBold) }
                                 }
 
                                 Spacer(Modifier.height(10.dp))
                                 TactileButton(
                                     onClick = {
-                                        if (isBusy) return@TactileButton
-                                        isBusy = true
+                                        if (isAiBusy) return@TactileButton
+                                        isAiBusy = true
                                         scope.launch {
                                             val candidateKey = apiKeyInput.trim()
                                             runCatching {
@@ -690,16 +747,16 @@ fun SettingsScreen(
                                                 .onFailure { e ->
                                                     postStatus(e.message ?: "모델 목록 조회 실패")
                                                 }
-                                            isBusy = false
+                                            isAiBusy = false
                                         }
                                     },
-                                    enabled = !isBusy,
+                                    enabled = !isAiBusy,
                                     style = TactileStyle.NEUTRAL,
                                     height = 44.dp,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        if (isBusy) "조회 중..." else "내 API 키로 사용 가능한 모델 불러오기",
+                                        if (isAiBusy) "조회 중..." else "내 API 키로 사용 가능한 모델 불러오기",
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -852,8 +909,8 @@ fun SettingsScreen(
                                 Spacer(Modifier.height(6.dp))
                                 TactileButton(
                                     onClick = {
-                                        if (isBusy) return@TactileButton
-                                        isBusy = true
+                                        if (isPrefetchBusy) return@TactileButton
+                                        isPrefetchBusy = true
                                         scope.launch {
                                             postStatus(
                                                 runCatching {
@@ -868,16 +925,16 @@ fun SettingsScreen(
                                                     }
                                                 }.getOrElse { "사전 생성 실패: ${it.message}" }
                                             )
-                                            isBusy = false
+                                            isPrefetchBusy = false
                                         }
                                     },
-                                    enabled = !isBusy,
+                                    enabled = !isPrefetchBusy,
                                     style = TactileStyle.SKY,
                                     height = 46.dp,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = if (isBusy) {
+                                        text = if (isPrefetchBusy) {
                                             "다음 단원 카드 미리 생성 중..."
                                         } else {
                                             "지금 다음 ${settings.prefetchAheadUnitCount}단원까지 미리 생성하기"
@@ -1134,6 +1191,12 @@ fun SettingsScreen(
                                 )
                                 TactileButton(
                                     onClick = {
+                                        hasNotifPerm = NotificationHelper.hasNotificationPermission(context)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
+                                            postStatus("먼저 알림 권한을 허용해 주세요.")
+                                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            return@TactileButton
+                                        }
                                         scope.launch {
                                             val cardTriple = container.learningRepository.getMainWidgetCard(advanceIndex = false)
                                             if (cardTriple == null) {
@@ -1245,23 +1308,33 @@ fun SettingsScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     TactileButton(
                                         onClick = {
-                                            if (!isBusy) exportLauncher.launch("lvupme_backup.json")
+                                            if (!isBackupBusy) exportLauncher.launch("lvupme_backup.json")
                                         },
-                                        enabled = !isBusy,
+                                        enabled = !isBackupBusy,
                                         style = TactileStyle.SKY,
                                         height = 46.dp,
                                         modifier = Modifier.weight(1f)
-                                    ) { Text("백업 내보내기", fontWeight = FontWeight.ExtraBold) }
+                                    ) {
+                                        Text(
+                                            if (isBackupBusy) "처리 중..." else "백업 내보내기",
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
 
                                     TactileButton(
                                         onClick = {
-                                            if (!isBusy) showRestoreConfirmDialog = true
+                                            if (!isBackupBusy) showRestoreConfirmDialog = true
                                         },
-                                        enabled = !isBusy,
+                                        enabled = !isBackupBusy,
                                         style = TactileStyle.NEUTRAL,
                                         height = 46.dp,
                                         modifier = Modifier.weight(1f)
-                                    ) { Text("백업 복원하기", fontWeight = FontWeight.Bold) }
+                                    ) {
+                                        Text(
+                                            if (isBackupBusy) "처리 중..." else "백업 복원하기",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1473,6 +1546,66 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showUnsavedAiDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isAiBusy) showUnsavedAiDialog = false },
+            title = { Text("변경 사항을 저장할까요?", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text("입력한 Gemini API 키 또는 모델명이 아직 저장되지 않았습니다.")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isAiBusy,
+                    onClick = {
+                        val candidateModel = modelInput.trim().ifEmpty { settings.geminiModel }
+                        val sanitized = AppSettings.sanitizeModel(candidateModel)
+                        modelInput = sanitized
+                        lastSyncedStoredModel = sanitized
+                        val keySnapshot = apiKeyInput
+                        isAiBusy = true
+                        scope.launch {
+                            val saveJob = container.appScope.async {
+                                container.settingsRepository.saveApiKey(keySnapshot)
+                                val prev = container.settingsRepository.getSettings()
+                                val updated = container.settingsRepository.updateSettings {
+                                    it.copy(geminiModel = sanitized)
+                                }
+                                WorkScheduler.syncDiff(appContext, prev, updated)
+                            }
+                            runCatching { saveJob.await() }
+                                .onSuccess {
+                                    isAiBusy = false
+                                    showUnsavedAiDialog = false
+                                    forceExitCurrentDetail()
+                                }
+                                .onFailure { e ->
+                                    isAiBusy = false
+                                    showUnsavedAiDialog = false
+                                    postStatus("저장 실패: ${e.message}")
+                                }
+                        }
+                    }
+                ) {
+                    Text("저장하고 나가기", color = g.emerald, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isAiBusy,
+                    onClick = {
+                        showUnsavedAiDialog = false
+                        apiKeyInput = storedApiKey
+                        modelInput = settings.geminiModel
+                        lastSyncedStoredModel = settings.geminiModel
+                        forceExitCurrentDetail()
+                    }
+                ) {
+                    Text("저장 안 함", color = g.coral, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 
     if (showRestoreConfirmDialog) {

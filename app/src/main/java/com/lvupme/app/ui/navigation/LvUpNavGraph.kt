@@ -3,13 +3,14 @@ package com.lvupme.app.ui.navigation
 import android.util.Base64
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -18,14 +19,18 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -56,6 +61,7 @@ object Routes {
     const val HOME = "home"
     const val STATS = "stats"
     const val SETTINGS = "settings"
+    const val SETTINGS_AI_MODAL = "settings_ai_modal"
     const val ONBOARDING_CHAT = "onboarding_chat"
     const val LEVEL_TEST = "level_test/{proposalJson}"
     const val CURRICULUM_EDIT = "curriculum_edit/{subjectId}"
@@ -105,6 +111,7 @@ fun LvUpNavGraph(
     val showBottomBar = currentRoute in listOf(Routes.HOME, Routes.STATS, Routes.SETTINGS)
     var settingsResetTick by rememberSaveable { mutableIntStateOf(0) }
     var pendingOpenAiSettings by rememberSaveable { mutableStateOf(false) }
+    var pendingDeepLinkConfirm by remember { mutableStateOf<Pair<Long, Long>?>(null) }
 
     val navigateToTopLevelTab: (String) -> Unit = { targetRoute ->
         val activeRoute = navController.currentDestination?.route
@@ -123,16 +130,25 @@ fun LvUpNavGraph(
                 navController.navigate(targetRoute) {
                     popUpTo(Routes.HOME) {
                         inclusive = false
+                        saveState = true
                     }
                     launchSingleTop = true
+                    restoreState = true
                 }
             }
         }
     }
 
     val openAiApiSettings: () -> Unit = {
-        pendingOpenAiSettings = true
-        navigateToTopLevelTab(Routes.SETTINGS)
+        val activeRoute = navController.currentDestination?.route
+        if (activeRoute in listOf(Routes.ONBOARDING_CHAT, Routes.LEVEL_TEST, Routes.CURRICULUM_EDIT)) {
+            navController.navigate(Routes.SETTINGS_AI_MODAL) {
+                launchSingleTop = true
+            }
+        } else {
+            pendingOpenAiSettings = true
+            navigateToTopLevelTab(Routes.SETTINGS)
+        }
     }
 
     val safePopBack: (NavBackStackEntry) -> Unit = { entry ->
@@ -151,14 +167,41 @@ fun LvUpNavGraph(
         }
     }
 
+    val executeDeepLinkToStudy: (Long, Long) -> Unit = { targetSubId, targetCardId ->
+        val activeEntry = navController.currentBackStackEntry
+        val activeRoute = activeEntry?.destination?.route
+        val activeSubjectId = activeEntry?.arguments?.getLong("subjectId") ?: -1L
+        if (activeRoute == Routes.STUDY && activeSubjectId == targetSubId) {
+            if (targetCardId > 0L) {
+                activeEntry.savedStateHandle["deeplink_card_id"] = targetCardId
+            }
+        } else {
+            navController.navigate(Routes.study(targetSubId, targetCardId)) {
+                popUpTo(Routes.HOME) { inclusive = false }
+                launchSingleTop = true
+            }
+        }
+    }
+
     LaunchedEffect(deepLinkSubjectId, deepLinkCardId) {
         if (deepLinkSubjectId != null && deepLinkSubjectId > 0L) {
+            val targetSubId = deepLinkSubjectId
+            val targetCardId = deepLinkCardId ?: -1L
             try {
-                val exists = container.database.subjectDao().getById(deepLinkSubjectId) != null
+                val exists = container.database.subjectDao().getById(targetSubId) != null
                 if (exists) {
-                    navController.navigate(Routes.study(deepLinkSubjectId, deepLinkCardId ?: -1L)) {
-                        popUpTo(Routes.HOME) { inclusive = false }
-                        launchSingleTop = true
+                    val activeRoute = navController.currentDestination?.route
+                    val inSensitiveFlow = activeRoute in listOf(
+                        Routes.EXAM,
+                        Routes.LEVEL_TEST,
+                        Routes.ONBOARDING_CHAT,
+                        Routes.CURRICULUM_EDIT,
+                        Routes.SETTINGS_AI_MODAL
+                    )
+                    if (inSensitiveFlow) {
+                        pendingDeepLinkConfirm = targetSubId to targetCardId
+                    } else {
+                        executeDeepLinkToStudy(targetSubId, targetCardId)
                     }
                 }
             } finally {
@@ -225,7 +268,9 @@ fun LvUpNavGraph(
         NavHost(
             navController = navController,
             startDestination = Routes.HOME,
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
         ) {
             composable(Routes.HOME) { entry ->
                 HomeScreen(
@@ -260,6 +305,13 @@ fun LvUpNavGraph(
                     resetToRootTick = settingsResetTick,
                     openAiSettings = pendingOpenAiSettings,
                     onOpenAiSettingsConsumed = { pendingOpenAiSettings = false }
+                )
+            }
+            composable(Routes.SETTINGS_AI_MODAL) { entry ->
+                SettingsScreen(
+                    container = container,
+                    standaloneAiModal = true,
+                    onExitStandaloneModal = { safePopBack(entry) }
                 )
             }
             composable(
@@ -308,6 +360,7 @@ fun LvUpNavGraph(
                         container = container,
                         proposal = proposal,
                         onBack = { safePopBack(entry) },
+                        onOpenSettings = openAiApiSettings,
                         onFinished = { newSubjectId ->
                             if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                 navController.navigate(Routes.study(newSubjectId)) {
@@ -329,15 +382,24 @@ fun LvUpNavGraph(
                 )
             ) { entry ->
                 val subjectId = entry.arguments?.getLong("subjectId") ?: return@composable
-                val cardId = entry.arguments?.getLong("cardId")?.takeIf { it > 0L }
+                if (!entry.savedStateHandle.contains("deeplink_card_id")) {
+                    entry.savedStateHandle["deeplink_card_id"] = entry.arguments?.getLong("cardId") ?: -1L
+                }
+                val liveDeepLinkCardId by entry.savedStateHandle
+                    .getStateFlow("deeplink_card_id", -1L)
+                    .collectAsState()
+                val effectivePinnedCardId = liveDeepLinkCardId.takeIf { it > 0L }
                 val unitId = entry.arguments?.getLong("unitId")?.takeIf { it > 0L }
                 val extraPractice = entry.arguments?.getBoolean("extraPractice") ?: false
                 StudyScreen(
                     container = container,
                     subjectId = subjectId,
-                    initialPinnedCardId = cardId,
+                    initialPinnedCardId = effectivePinnedCardId,
                     initialFocusUnitId = unitId,
                     initialExtraPractice = extraPractice,
+                    onPinnedCardConsumed = {
+                        entry.savedStateHandle["deeplink_card_id"] = -1L
+                    },
                     onBack = { safePopBack(entry) },
                     onOpenExam = { id, targetUnitId ->
                         safeNavigate(entry, Routes.exam(id, unitId = targetUnitId ?: -1L))
@@ -376,6 +438,31 @@ fun LvUpNavGraph(
                     }
                 )
             }
+        }
+
+        pendingDeepLinkConfirm?.let { (targetSubId, targetCardId) ->
+            AlertDialog(
+                onDismissRequest = { pendingDeepLinkConfirm = null },
+                title = { Text("학습 카드로 이동할까요?", fontWeight = FontWeight.ExtraBold) },
+                text = {
+                    Text("현재 진행 중인 시험 또는 AI 설계 화면을 나가고 선택한 학습 카드로 이동합니다. 계속할까요?")
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingDeepLinkConfirm = null
+                            executeDeepLinkToStudy(targetSubId, targetCardId)
+                        }
+                    ) {
+                        Text("이동하기", color = g.coral, fontWeight = FontWeight.ExtraBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeepLinkConfirm = null }) {
+                        Text("현재 화면 유지", fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
         }
     }
     }

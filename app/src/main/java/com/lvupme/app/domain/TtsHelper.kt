@@ -48,46 +48,93 @@ class TtsHelper(context: Context) {
     private var currentSpeakKey: String? = null
 
     private var watchdogJob: Job? = null
+    private var initWatchdogJob: Job? = null
 
     private val _activeSpeakKey = MutableStateFlow<String?>(null)
     val activeSpeakKeyFlow: StateFlow<String?> = _activeSpeakKey.asStateFlow()
 
     @Synchronized
-    private fun ensureInitialized() {
+    private fun ensureInitializedLocked() {
         if (tts != null || isInitializing) return
         shutdownRequested = false
         isInitializing = true
         var initFailedSynchronously = false
+        var initSucceededSynchronously = false
+        var syncPendingToPlay: PendingSpeech? = null
         var createdEngine: TextToSpeech? = null
-        createdEngine = TextToSpeech(appContext) { status ->
-            val ok: Boolean
-            val pending: PendingSpeech?
-            synchronized(this@TtsHelper) {
-                isInitializing = false
-                ok = (status == TextToSpeech.SUCCESS) && !shutdownRequested
-                isReady = ok
-                pending = if (ok) pendingSpeech else null
-                pendingSpeech = null
-                if (ok) {
-                    createdEngine?.let { attachProgressListener(it) }
-                } else {
-                    initFailedSynchronously = true
-                    clearActiveHighlightLocked()
-                    runCatching { createdEngine?.shutdown() }
-                    if (tts === createdEngine) {
-                        tts = null
+
+        scheduleInitWatchdogLocked()
+
+        createdEngine = try {
+            TextToSpeech(appContext) { status ->
+                var asyncPendingToPlay: PendingSpeech? = null
+                synchronized(this@TtsHelper) {
+                    initWatchdogJob?.cancel()
+                    initWatchdogJob = null
+                    isInitializing = false
+                    val ok = (status == TextToSpeech.SUCCESS) && !shutdownRequested
+                    isReady = ok
+                    val pending = if (ok) pendingSpeech else null
+                    pendingSpeech = null
+                    if (ok) {
+                        val engineRef = createdEngine
+                        if (engineRef != null) {
+                            attachProgressListener(engineRef)
+                            asyncPendingToPlay = pending
+                        } else {
+                            // OnInitListener fired synchronously inside TextToSpeech constructor
+                            initSucceededSynchronously = true
+                            syncPendingToPlay = pending
+                        }
+                    } else {
+                        initFailedSynchronously = true
+                        clearActiveHighlightLocked()
+                        runCatching { createdEngine?.shutdown() }
+                        if (tts === createdEngine) {
+                            tts = null
+                        }
                     }
                 }
+                if (asyncPendingToPlay != null) {
+                    speakInternal(asyncPendingToPlay!!)
+                }
             }
-            if (ok && pending != null) {
-                speakInternal(pending)
-            }
+        } catch (_: Exception) {
+            initFailedSynchronously = true
+            pendingSpeech = null
+            clearActiveHighlightLocked()
+            null
         }
-        if (initFailedSynchronously || shutdownRequested) {
-            runCatching { createdEngine.shutdown() }
+
+        if (createdEngine == null || initFailedSynchronously || shutdownRequested) {
+            initWatchdogJob?.cancel()
+            initWatchdogJob = null
+            isInitializing = false
+            isReady = false
+            runCatching { createdEngine?.shutdown() }
             tts = null
         } else {
             tts = createdEngine
+            if (initSucceededSynchronously) {
+                attachProgressListener(createdEngine)
+                syncPendingToPlay?.let { speakInternal(it) }
+            }
+        }
+    }
+
+    private fun scheduleInitWatchdogLocked() {
+        initWatchdogJob?.cancel()
+        initWatchdogJob = helperScope.launch {
+            delay(15_000L)
+            synchronized(this@TtsHelper) {
+                if (isInitializing && !isReady) {
+                    isInitializing = false
+                    pendingSpeech = null
+                    clearActiveHighlightLocked()
+                    runCatching { tts?.shutdown() }
+                    tts = null
+                }
+            }
         }
     }
 
@@ -163,25 +210,29 @@ class TtsHelper(context: Context) {
             utteranceId = uId
         )
         synchronized(this) {
+            watchdogJob?.cancel()
+            watchdogJob = null
             currentUtteranceId = uId
             currentSpeakKey = speakKey
             _activeSpeakKey.value = speakKey
-            scheduleWatchdogLocked(uId, cleaned.length)
             if (!isReady) {
                 pendingSpeech = req
-                ensureInitialized()
+                ensureInitializedLocked()
                 return
             }
         }
         speakInternal(req)
     }
 
+    /**
+     * Executes language configuration and QUEUE_FLUSH speech atomically under lock so
+     * concurrent stop()/speak() calls never interleave or leave stale highlights stuck.
+     */
+    @Synchronized
     private fun speakInternal(req: PendingSpeech) {
-        val engine = synchronized(this) {
-            if (currentUtteranceId != req.utteranceId) return
-            tts
-        } ?: run {
-            clearIfCurrent(req.utteranceId)
+        if (currentUtteranceId != req.utteranceId) return
+        val engine = tts ?: run {
+            clearActiveHighlightLocked()
             return
         }
 
@@ -195,23 +246,25 @@ class TtsHelper(context: Context) {
             }
         }
         engine.setSpeechRate(req.speechRate.coerceIn(0.5f, 2.0f))
+        scheduleWatchdogLocked(req.utteranceId, req.text.length)
         val result = engine.speak(req.text, TextToSpeech.QUEUE_FLUSH, null, req.utteranceId)
         if (result == TextToSpeech.ERROR) {
-            clearIfCurrent(req.utteranceId)
+            clearActiveHighlightLocked()
         }
     }
 
+    @Synchronized
     fun stop() {
-        synchronized(this) {
-            pendingSpeech = null
-            clearActiveHighlightLocked()
-            runCatching { tts?.stop() }
-        }
+        pendingSpeech = null
+        clearActiveHighlightLocked()
+        runCatching { tts?.stop() }
     }
 
     @Synchronized
     fun shutdown() {
         shutdownRequested = true
+        initWatchdogJob?.cancel()
+        initWatchdogJob = null
         pendingSpeech = null
         clearActiveHighlightLocked()
         runCatching { tts?.stop() }
@@ -223,19 +276,22 @@ class TtsHelper(context: Context) {
 
     companion object {
         private val HANGUL_REGEX = Regex("[\\uAC00-\\uD7A3\\u3131-\\u318E]")
-        private val NON_HANGUL_LETTER_REGEX = Regex("[A-Za-z\\u3040-\\u30FF\\u4E00-\\u9FFF\\u00C0-\\u024F]")
+        private val CJK_KANA_KANJI_REGEX = Regex("[\\u3040-\\u30FF\\u4E00-\\u9FFF]")
 
         /**
-         * Uses Korean locale automatically when a tapped word consists strictly of Hangul
-         * (e.g. Korean instructions inside an English quiz prompt), while preserving the
-         * subject's configured foreign locale (en-US, ja-JP, zh-CN, etc.) for target words/sentences.
+         * Selects Korean TTS when Hangul is present (Korean TTS reads both Hangul and embedded English fluently),
+         * while preserving CJK target voices (ja-JP / zh-CN) when Kana/Kanji outweighs short Korean glosses
+         * (e.g. "食べる (먹다)" stays ja-JP, whereas "다음 중 '交渉'의 뜻으로 알맞은 것은?" uses ko-KR).
          */
         fun resolveEffectiveLocaleTag(text: String, preferredLocaleTag: String): String {
             val base = preferredLocaleTag.trim().ifBlank { "en-US" }
-            if (HANGUL_REGEX.containsMatchIn(text) && !NON_HANGUL_LETTER_REGEX.containsMatchIn(text)) {
-                return "ko-KR"
+            val hangulCount = HANGUL_REGEX.findAll(text).count()
+            if (hangulCount == 0) return base
+            val cjkCount = CJK_KANA_KANJI_REGEX.findAll(text).count()
+            if (cjkCount > 0 && hangulCount < cjkCount * 2 && !base.startsWith("ko", ignoreCase = true)) {
+                return base
             }
-            return base
+            return "ko-KR"
         }
     }
 }

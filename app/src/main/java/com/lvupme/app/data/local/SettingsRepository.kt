@@ -126,7 +126,7 @@ class SettingsRepository(private val context: Context) {
         reminderHour = (this[Keys.REMINDER_HOUR] ?: 20).coerceIn(0, 23),
         reminderMinute = (this[Keys.REMINDER_MINUTE] ?: 0).coerceIn(0, 59),
         ttsAutoPlayDefault = this[Keys.TTS_AUTO_PLAY] ?: false,
-        ttsSpeechRate = (this[Keys.TTS_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 2.0f),
+        ttsSpeechRate = (this[Keys.TTS_SPEECH_RATE] ?: 1.0f).let { if (it.isNaN()) 1.0f else it }.coerceIn(0.5f, 2.0f),
         soundEffectsEnabled = this[Keys.SOUND_EFFECTS_ENABLED] ?: true,
         autoCheckUpdatesOnLaunch = this[Keys.AUTO_CHECK_UPDATES] ?: true,
         widgetCardIndex = (this[Keys.WIDGET_CARD_INDEX] ?: 0).coerceAtLeast(0),
@@ -149,9 +149,24 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun clearViewedTheoryUnits() {
+    suspend fun restoreViewedTheoryUnits(unitIds: Set<Long>) {
         context.dataStore.edit { p ->
-            p.remove(Keys.VIEWED_THEORY_UNIT_IDS)
+            if (unitIds.isEmpty()) {
+                p.remove(Keys.VIEWED_THEORY_UNIT_IDS)
+            } else {
+                p[Keys.VIEWED_THEORY_UNIT_IDS] = unitIds.filter { it > 0L }.map { it.toString() }.toSet()
+            }
+        }
+    }
+
+    suspend fun removeViewedTheoryUnits(unitIds: Collection<Long>) {
+        if (unitIds.isEmpty()) return
+        val toRemove = unitIds.map { it.toString() }.toSet()
+        context.dataStore.edit { p ->
+            val current = p[Keys.VIEWED_THEORY_UNIT_IDS].orEmpty()
+            val next = current - toRemove
+            if (next.isEmpty()) p.remove(Keys.VIEWED_THEORY_UNIT_IDS)
+            else p[Keys.VIEWED_THEORY_UNIT_IDS] = next
         }
     }
 
@@ -186,7 +201,11 @@ class SettingsRepository(private val context: Context) {
     suspend fun getApiKey(): String = apiKeyFlow.first()
 
     suspend fun saveApiKey(rawKey: String) = withContext(Dispatchers.IO) {
-        val encrypted = KeystoreCrypto.encrypt(rawKey.trim())
+        val trimmed = rawKey.trim()
+        val encrypted = KeystoreCrypto.encrypt(trimmed)
+        if (trimmed.isNotEmpty() && encrypted.isEmpty()) {
+            error("기기 보안 저장소(Keystore) 암호화에 실패하여 API 키를 저장하지 못했습니다.")
+        }
         context.dataStore.edit { it[Keys.API_KEY_ENC] = encrypted }
         Unit
     }
@@ -226,7 +245,7 @@ class SettingsRepository(private val context: Context) {
                 dndEndHour = updated.dndEndHour.coerceIn(0, 23),
                 reminderHour = updated.reminderHour.coerceIn(0, 23),
                 reminderMinute = updated.reminderMinute.coerceIn(0, 59),
-                ttsSpeechRate = updated.ttsSpeechRate.coerceIn(0.5f, 2.0f),
+                ttsSpeechRate = updated.ttsSpeechRate.let { if (it.isNaN()) 1.0f else it }.coerceIn(0.5f, 2.0f),
                 widgetCardIndex = updated.widgetCardIndex.coerceAtLeast(0),
                 themeMode = AppSettings.sanitizeThemeMode(updated.themeMode)
             )

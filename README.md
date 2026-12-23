@@ -129,7 +129,7 @@ keyPassword=YOUR_KEY_PASSWORD
 
 ## 설치 및 초기 설정
 
-1. [GitHub Releases](https://github.com/ggumtakg/lvup-me/releases)에서 최신 Release APK(`LvUpMe-v1.7.2-release.apk`)를 다운로드해 Android 기기에 설치합니다(앱 내부 **설정 → 앱 버전 & 최신 업데이트**에서도 최신 버전 알림 및 공식 APK 브라우저 다운로드를 지원).
+1. [GitHub Releases](https://github.com/ggumtakg/lvup-me/releases)에서 최신 Release APK(`LvUpMe-v1.7.3-release.apk`)를 다운로드해 Android 기기에 설치합니다(앱 내부 **설정 → 앱 버전 & 최신 업데이트**에서도 최신 버전 알림 및 공식 APK 브라우저 다운로드를 지원).
 2. 앱 실행 후 **설정 → Gemini API 설정**에서 본인의 API 키를 입력하고 **모델 목록 불러오기**로 사용할 모델(예: `gemini-2.5-flash`)을 선택합니다.
 3. 홈 화면의 **새 과목 추가**를 눌러 AI와 함께 첫 학습 커리큘럼을 생성합니다.
 

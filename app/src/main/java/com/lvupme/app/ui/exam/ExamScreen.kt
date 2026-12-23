@@ -42,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,11 +106,16 @@ fun ExamScreen(
     val pastExams by container.learningRepository.observeExams(subjectId).collectAsState(initial = emptyList())
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
     val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
-    var showUnitsSheet by remember { mutableStateOf(false) }
+    var showUnitsSheet by rememberSaveable { mutableStateOf(false) }
     var showExpansionDialog by rememberSaveable { mutableStateOf(false) }
     var wrongSheetData by remember { mutableStateOf<Pair<String, List<ExamWrongItemDto>>?>(null) }
-    var showExitExamDialog by remember { mutableStateOf(false) }
+    var showExitExamDialog by rememberSaveable { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
     val dateFormatter = remember { SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()) }
+
+    LaunchedEffect(vm.activeExamType, vm.currentIndex, vm.finishedResult?.id) {
+        scrollState.scrollTo(0)
+    }
     val unitMap = remember(unitProgressList) {
         unitProgressList.orEmpty().associate { it.unit.id to it.unit }
     }
@@ -163,7 +169,7 @@ fun ExamScreen(
                 .padding(innerPadding)
                 .imePadding()
                 .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             when {
@@ -176,14 +182,14 @@ fun ExamScreen(
                     ) {
                         CircularProgressIndicator(color = g.sky)
                         Spacer(Modifier.height(14.dp))
-                        Text("시험을 준비·채점 중이에요...", fontWeight = FontWeight.Bold)
+                        Text(vm.loadingStageText, fontWeight = FontWeight.Bold)
                     }
                 }
 
                 vm.activeExamType != null && vm.questions.isNotEmpty() -> {
                     val q = vm.questions[vm.currentIndex.coerceIn(0, vm.questions.lastIndex)]
                     val letters = listOf("A", "B", "C", "D")
-                    val maxWords = AnswerGrader.maxAllowedWords(q.answerText)
+                    val maxWords = AnswerGrader.maxAllowedWords(q.answerText, q.acceptedAnswers)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -310,7 +316,12 @@ fun ExamScreen(
                                     value = vm.shortInput,
                                     onValueChange = { vm.shortInput = it },
                                     label = { Text("정답 입력 (최대 ${maxWords}단어)") },
-                                    supportingText = { Text("$words / $maxWords 단어") },
+                                    supportingText = {
+                                        Text(
+                                            "$words / $maxWords 단어",
+                                            color = if (words > maxWords) g.coral else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                     singleLine = true,
@@ -318,6 +329,7 @@ fun ExamScreen(
                                     keyboardActions = KeyboardActions(
                                         onDone = {
                                             if (vm.shortInput.isNotBlank() && words <= maxWords) {
+                                                container.ttsHelper.stop()
                                                 vm.submitExamAnswer(q, vm.shortInput)
                                             }
                                         }
@@ -325,7 +337,10 @@ fun ExamScreen(
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 TactileButton(
-                                    onClick = { vm.submitExamAnswer(q, vm.shortInput) },
+                                    onClick = {
+                                        container.ttsHelper.stop()
+                                        vm.submitExamAnswer(q, vm.shortInput)
+                                    },
                                     enabled = vm.shortInput.isNotBlank() && words <= maxWords,
                                     style = TactileStyle.EMERALD,
                                     modifier = Modifier.fillMaxWidth()
@@ -487,6 +502,8 @@ fun ExamScreen(
                                 ) {
                                     val label = when {
                                         res.examType == ExamType.ADVANCED_CHALLENGE -> "학습으로 돌아가기 →"
+                                        res.examType == ExamType.MOCK_EXAM && vm.allUnitsCompleted -> "전체 커리큘럼 복습 계속하기 →"
+                                        res.examType == ExamType.MOCK_EXAM -> "이어서 단원 학습하기 →"
                                         vm.lastExamWasRetake && res.passed -> "이 단원 다시 복습하기 →"
                                         vm.lastExamWasRetake -> "이 단원 취약 개념 복습하기 →"
                                         res.passed && vm.allUnitsCompleted -> "전체 커리큘럼 완료! 복습 계속하기 →"

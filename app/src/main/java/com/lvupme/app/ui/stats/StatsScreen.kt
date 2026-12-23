@@ -37,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,9 +76,13 @@ fun StatsScreen(
     val weakCards by repo.observeWeakCards().collectAsState(initial = emptyList())
     val allExams by repo.observeAllExams().collectAsState(initial = emptyList())
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
-    var wrongSheetData by remember { mutableStateOf<Pair<String, List<ExamWrongItemDto>>?>(null) }
-    var selectedWeakSubjectId by remember { mutableStateOf<Long?>(null) }
+    val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
+    var wrongSheetData by remember { mutableStateOf<Triple<Long, String, List<ExamWrongItemDto>>?>(null) }
+    var selectedWeakSubjectId by rememberSaveable { mutableStateOf<Long?>(null) }
 
+    val subjectById = remember(dashboards) {
+        dashboards.associate { it.subject.id to it.subject }
+    }
     val subjectNameById = remember(dashboards) {
         dashboards.associate { it.subject.id to it.subject.name }
     }
@@ -292,10 +297,11 @@ fun StatsScreen(
                                 )
                             )
                             weakSubjectOptions.forEach { (sId, sName) ->
+                                val subWeakCnt = weakCards.count { it.card.subjectId == sId }
                                 FilterChip(
                                     selected = effectiveSelectedWeakSubject == sId,
                                     onClick = { selectedWeakSubjectId = sId },
-                                    label = { Text(sName, fontWeight = FontWeight.Bold) },
+                                    label = { Text("$sName ($subWeakCnt)", fontWeight = FontWeight.Bold) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = g.coralSoft,
                                         selectedLabelColor = g.coral
@@ -386,7 +392,7 @@ fun StatsScreen(
                     GamifiedCard(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = if (examWrongs.isNotEmpty()) {
-                            { wrongSheetData = "$titleLine (${exam.scorePercent}점)" to examWrongs }
+                            { wrongSheetData = Triple(exam.subjectId, "$titleLine (${exam.scorePercent}점)", examWrongs) }
                         } else null
                     ) {
                         Row(
@@ -419,7 +425,7 @@ fun StatsScreen(
                                         containerColor = g.coralSoft,
                                         contentColor = g.coral,
                                         onClick = {
-                                            wrongSheetData = "$titleLine (${exam.scorePercent}점)" to examWrongs
+                                            wrongSheetData = Triple(exam.subjectId, "$titleLine (${exam.scorePercent}점)", examWrongs)
                                         }
                                     )
                                 }
@@ -449,11 +455,25 @@ fun StatsScreen(
         }
     }
 
-    wrongSheetData?.let { (sheetTitle, items) ->
+    wrongSheetData?.let { (examSubjectId, sheetTitle, items) ->
+        val examSubject = subjectById[examSubjectId]
         ExamWrongAnswersBottomSheet(
             title = sheetTitle,
             wrongItems = items,
-            onDismiss = { wrongSheetData = null }
+            ttsEnabled = examSubject?.ttsEnabled == true,
+            activeSpeakKey = activeSpeakKey,
+            onSpeakWord = { word, key ->
+                container.ttsHelper.speak(
+                    text = word,
+                    localeTag = examSubject?.ttsLocale ?: "en-US",
+                    speechRate = settings.ttsSpeechRate,
+                    speakKey = key
+                )
+            },
+            onDismiss = {
+                container.ttsHelper.stop()
+                wrongSheetData = null
+            }
         )
     }
 }

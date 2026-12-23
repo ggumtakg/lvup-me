@@ -16,6 +16,7 @@ class LockScreenCardWorker(
         val container = (applicationContext as LvUpMeApp).container
         val settings = container.settingsRepository.getSettings()
         if (!settings.lockScreenNotifEnabled) return Result.success()
+        if (!NotificationHelper.hasNotificationPermission(applicationContext)) return Result.success()
 
         val hour = LocalTime.now().hour
         if (isWithinDnd(hour, settings.dndStartHour, settings.dndEndHour)) {

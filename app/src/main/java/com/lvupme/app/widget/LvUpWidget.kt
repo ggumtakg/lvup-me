@@ -23,6 +23,7 @@ import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.updateAll
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -192,23 +193,10 @@ class NextWidgetCardAction : ActionCallback {
         parameters: ActionParameters
     ) {
         val container = (context.applicationContext as LvUpMeApp).container
-        val triple = container.learningRepository.getMainWidgetCard(advanceIndex = true)
-        LvUpWidget().update(context, glanceId)
-        val settings = container.settingsRepository.getSettings()
-        if (triple != null && settings.lockScreenNotifEnabled && settings.lockScreenOngoing) {
-            val (subject, _, card) = triple
-            NotificationHelper.showLockScreenCard(
-                context = context,
-                subjectId = subject.id,
-                subjectName = subject.name,
-                cardId = card.id,
-                cardTitle = card.title,
-                microSummary = card.microSummary,
-                exampleText = card.exampleText,
-                ongoing = true,
-                silentUpdate = true
-            )
-        }
+        container.learningRepository.getMainWidgetCard(advanceIndex = true)
+        LvUpWidget().updateAll(context)
+        // Update lock screen notification ONLY if already active (never resurrect a dismissed notification)
+        container.learningRepository.syncLockScreenNotification(forcePostIfEnabled = false)
     }
 }
 

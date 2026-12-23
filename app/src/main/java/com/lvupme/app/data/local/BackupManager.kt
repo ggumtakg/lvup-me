@@ -16,7 +16,8 @@ data class BackupPayload(
     val questions: List<QuizQuestionEntity>,
     val reviewStates: List<ReviewStateEntity>,
     val attempts: List<AttemptLogEntity>,
-    val exams: List<ExamSessionEntity>
+    val exams: List<ExamSessionEntity>,
+    val viewedTheoryUnitIds: Set<Long> = emptySet()
 ) {
     companion object {
         const val SUPPORTED_VERSION = 1
@@ -35,16 +36,21 @@ class BackupManager(
     }
 
     suspend fun exportJson(): String {
-        val payload = BackupPayload(
-            settings = settingsRepository.getSettings(),
-            subjects = db.subjectDao().getAll(),
-            units = db.curriculumDao().getAll(),
-            cards = db.cardDao().getAll(),
-            questions = db.quizDao().getAll(),
-            reviewStates = db.reviewDao().getAll(),
-            attempts = db.attemptDao().getAll(),
-            exams = db.examDao().getAll()
-        )
+        val currentSettings = settingsRepository.getSettings()
+        val viewedUnits = settingsRepository.getViewedTheoryUnitIds()
+        val payload = db.withTransaction {
+            BackupPayload(
+                settings = currentSettings,
+                subjects = db.subjectDao().getAll(),
+                units = db.curriculumDao().getAll(),
+                cards = db.cardDao().getAll(),
+                questions = db.quizDao().getAll(),
+                reviewStates = db.reviewDao().getAll(),
+                attempts = db.attemptDao().getAll(),
+                exams = db.examDao().getAll(),
+                viewedTheoryUnitIds = viewedUnits
+            )
+        }
         return json.encodeToString(payload)
     }
 
@@ -52,9 +58,9 @@ class BackupManager(
         require(payload.version == BackupPayload.SUPPORTED_VERSION) {
             "지원하지 않는 백업 버전입니다 (v${payload.version})."
         }
-        val subjectIds = payload.subjects.map { it.id }.toSet()
-        val unitIds = payload.units.map { it.id }.toSet()
-        val cardIds = payload.cards.map { it.id }.toSet()
+        val subjectIds = payload.subjects.mapTo(HashSet()) { it.id }
+        val unitIds = payload.units.mapTo(HashSet()) { it.id }
+        val cardIds = payload.cards.mapTo(HashSet()) { it.id }
 
         require(payload.units.all { it.subjectId in subjectIds }) {
             "손상된 백업 파일입니다: 존재하지 않는 과목을 참조하는 단원이 있습니다."
@@ -62,11 +68,11 @@ class BackupManager(
         require(payload.cards.all { it.subjectId in subjectIds && it.unitId in unitIds }) {
             "손상된 백업 파일입니다: 존재하지 않는 단원을 참조하는 카드가 있습니다."
         }
-        require(payload.questions.all { it.cardId in cardIds && it.subjectId in subjectIds }) {
-            "손상된 백업 파일입니다: 존재하지 않는 카드를 참조하는 문제가 있습니다."
+        require(payload.questions.all { it.cardId in cardIds && it.subjectId in subjectIds && it.unitId in unitIds }) {
+            "손상된 백업 파일입니다: 존재하지 않는 카드 또는 단원을 참조하는 문제가 있습니다."
         }
-        require(payload.reviewStates.all { it.cardId in cardIds }) {
-            "손상된 백업 파일입니다: 존재하지 않는 카드를 참조하는 복습 상태가 있습니다."
+        require(payload.reviewStates.all { it.cardId in cardIds && it.subjectId in subjectIds && it.unitId in unitIds }) {
+            "손상된 백업 파일입니다: 존재하지 않는 카드 또는 단원을 참조하는 복습 상태가 있습니다."
         }
         require(payload.exams.all { it.subjectId in subjectIds }) {
             "손상된 백업 파일입니다: 존재하지 않는 과목을 참조하는 시험 기록이 있습니다."
@@ -85,7 +91,10 @@ class BackupManager(
         }
         validatePayload(payload)
 
-        val validAttempts = payload.attempts.filter { it.subjectId in payload.subjects.map { s -> s.id }.toSet() }
+        val validSubjectIds = payload.subjects.mapTo(HashSet()) { it.id }
+        val validUnitIds = payload.units.mapTo(HashSet()) { it.id }
+        val validAttempts = payload.attempts.filter { it.subjectId in validSubjectIds }
+        val validViewedTheoryIds = payload.viewedTheoryUnitIds.filterTo(HashSet()) { it in validUnitIds }
 
         db.withTransaction {
             db.clearAllTables()
@@ -97,7 +106,7 @@ class BackupManager(
             if (validAttempts.isNotEmpty()) db.attemptDao().insertAll(validAttempts)
             if (payload.exams.isNotEmpty()) db.examDao().insertAll(payload.exams)
         }
-        settingsRepository.clearViewedTheoryUnits()
+        settingsRepository.restoreViewedTheoryUnits(validViewedTheoryIds)
         settingsRepository.clearDailyGoalCelebratedDate()
         return settingsRepository.updateSettings { payload.settings }
     }

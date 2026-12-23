@@ -163,6 +163,7 @@ class LockScreenService : Service() {
             if (shouldAdvance || lastAdvanceMillis == 0L) {
                 lastAdvanceMillis = nowMillis
                 if (shouldAdvance) {
+                    container.learningRepository.syncLockScreenNotification(forcePostIfEnabled = false)
                     container.learningRepository.refreshWidget()
                 }
             }

@@ -79,6 +79,7 @@ import com.lvupme.app.ui.theme.LvUpMeTheme
 import com.lvupme.app.ui.theme.TactileButton
 import com.lvupme.app.ui.theme.TactileStyle
 import com.lvupme.app.ui.theme.game
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
@@ -229,11 +230,19 @@ private fun LockScreenCardContent(
     var quizDailyGoalAchieved by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showQuizPanel by remember { mutableStateOf(false) }
     val quizAttemptToken = remember { AtomicInteger(0) }
+    var loadCardJob by remember { mutableStateOf<Job?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            quizAttemptToken.incrementAndGet()
+        }
+    }
 
     fun loadCard(advance: Boolean) {
         quizAttemptToken.incrementAndGet()
         container.ttsHelper.stop()
-        scope.launch {
+        loadCardJob?.cancel()
+        loadCardJob = scope.launch {
             val triple = container.learningRepository.getMainWidgetCard(advanceIndex = advance)
             if (triple != null) {
                 subject = triple.first
@@ -254,6 +263,7 @@ private fun LockScreenCardContent(
                 quizDailyGoalAchieved = null
                 showQuizPanel = false
                 if (advance) {
+                    container.learningRepository.syncLockScreenNotification(forcePostIfEnabled = false)
                     container.learningRepository.refreshWidget()
                 }
             } else {
@@ -490,7 +500,7 @@ private fun LockScreenCardContent(
 
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         choices.forEachIndexed { idx, ch ->
-                                            val isThisAnswer = AnswerGrader.normalize(ch) == AnswerGrader.normalize(q.answerText)
+                                            val isThisAnswer = AnswerGrader.isMultipleChoiceMatch(ch, q.answerText, choices)
                                             val visualState = when {
                                                 !quizAnswered -> ChoiceVisualState.IDLE
                                                 isThisAnswer -> ChoiceVisualState.CORRECT

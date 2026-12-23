@@ -47,6 +47,9 @@ interface SubjectDao {
     @Query("UPDATE subjects SET isMainForWidget = CASE WHEN id = :subjectId THEN 1 ELSE 0 END")
     suspend fun setMainWidgetSubject(subjectId: Long)
 
+    @Query("UPDATE subjects SET ttsEnabled = :enabled, ttsLocale = :locale WHERE id = :subjectId")
+    suspend fun updateSubjectTts(subjectId: Long, enabled: Boolean, locale: String)
+
     @Query("DELETE FROM subjects")
     suspend fun deleteAll()
 }
@@ -80,6 +83,12 @@ interface CurriculumDao {
     @Update
     suspend fun update(unit: CurriculumUnitEntity)
 
+    @Query("UPDATE curriculum_units SET isPrefetched = 1 WHERE id = :unitId")
+    suspend fun markUnitPrefetched(unitId: Long)
+
+    @Query("UPDATE curriculum_units SET orderIndex = :orderIndex WHERE id = :unitId")
+    suspend fun updateUnitOrderIndex(unitId: Long, orderIndex: Int)
+
     @Query("DELETE FROM curriculum_units WHERE subjectId = :subjectId AND status != 'COMPLETED'")
     suspend fun deleteUncompletedBySubject(subjectId: Long)
 }
@@ -109,6 +118,9 @@ interface CardDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(cards: List<LearningCardEntity>): List<Long>
+
+    @Query("UPDATE learning_cards SET unitOrderIndex = :orderIndex WHERE unitId = :unitId")
+    suspend fun updateUnitOrderIndexByUnit(unitId: Long, orderIndex: Int)
 }
 
 @Dao
@@ -191,6 +203,9 @@ interface ReviewDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(states: List<ReviewStateEntity>)
+
+    @Query("UPDATE review_states SET unitOrderIndex = :orderIndex WHERE unitId = :unitId")
+    suspend fun updateUnitOrderIndexByUnit(unitId: Long, orderIndex: Int)
 }
 
 @Dao

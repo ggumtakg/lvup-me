@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -37,13 +38,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -85,9 +89,20 @@ fun CurriculumEditScreen(
         container.settingsRepository.apiKeyFlow.map<String, String?> { it }
     }.collectAsState(initial = null)
     val isApiKeyMissing = apiKeyState != null && apiKeyState!!.isBlank()
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var showApplyConfirmDialog by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = vm.isApplying) {
-        // Prevent interrupting atomic DB transaction + active unit card generation
+    val hasConversation = vm.messages.size > 1 && vm.appliedResult == null
+    val handleBack: () -> Unit = {
+        when {
+            vm.isApplying -> Unit
+            hasConversation -> showDiscardDialog = true
+            else -> onBack()
+        }
+    }
+
+    BackHandler(enabled = vm.isApplying || hasConversation) {
+        handleBack()
     }
 
     LaunchedEffect(vm.appliedResult, lifecycleOwner) {
@@ -126,7 +141,7 @@ fun CurriculumEditScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack, enabled = !vm.isApplying) {
+                    IconButton(onClick = handleBack, enabled = !vm.isApplying) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
                     }
                 }
@@ -140,12 +155,12 @@ fun CurriculumEditScreen(
                 .imePadding()
         ) {
             if (snap != null) {
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     GamePillBadge(
                         text = "완료 보존 ${snap.completedUnits.size}단원",
@@ -154,7 +169,11 @@ fun CurriculumEditScreen(
                         icon = Icons.Default.CheckCircle
                     )
                     GamePillBadge(
-                        text = "남은 재구성 ${snap.remainingUnits.size}단원 (현재 총 ${snap.totalUnitsCount}단원)",
+                        text = if (snap.remainingUnits.isEmpty()) {
+                            "모든 기존 단원 완료 (총 ${snap.totalUnitsCount}단원)"
+                        } else {
+                            "남은 재구성 ${snap.remainingUnits.size}단원 (현재 총 ${snap.totalUnitsCount}단원)"
+                        },
                         containerColor = g.violetSoft,
                         contentColor = g.violet,
                         icon = Icons.Default.AutoAwesome
@@ -366,7 +385,7 @@ fun CurriculumEditScreen(
                                         label = { Text("상세 분야") },
                                         shape = RoundedCornerShape(12.dp),
                                         singleLine = true,
-                                        enabled = !vm.isApplying,
+                                        enabled = !vm.isApplying && !vm.isChatLoading,
                                         modifier = Modifier.weight(1.3f)
                                     )
                                     OutlinedTextField(
@@ -375,7 +394,7 @@ fun CurriculumEditScreen(
                                         label = { Text("수준") },
                                         shape = RoundedCornerShape(12.dp),
                                         singleLine = true,
-                                        enabled = !vm.isApplying,
+                                        enabled = !vm.isApplying && !vm.isChatLoading,
                                         modifier = Modifier.weight(0.8f)
                                     )
                                 }
@@ -436,16 +455,22 @@ fun CurriculumEditScreen(
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 TactileButton(
-                                    onClick = { vm.applyRevision() },
-                                    enabled = !vm.isApplying && !vm.isChatLoading,
+                                    onClick = {
+                                        if ((snap?.remainingUnits?.size ?: 0) > 0) {
+                                            showApplyConfirmDialog = true
+                                        } else {
+                                            vm.applyRevision()
+                                        }
+                                    },
+                                    enabled = !vm.isApplying && !vm.isChatLoading && !isApiKeyMissing,
                                     style = TactileStyle.EMERALD,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = if (vm.isApplying) {
-                                            "남은 단원 반영 & 첫 단원 카드 생성 중..."
-                                        } else {
-                                            "이 커리큘럼으로 남은 단원 재생성하기 →"
+                                        text = when {
+                                            vm.isApplying -> "새 단원 반영 & 첫 단원 카드 생성 중..."
+                                            (snap?.remainingUnits?.isEmpty() == true) -> "이 커리큘럼으로 새 단원 추가하기 →"
+                                            else -> "이 커리큘럼으로 남은 단원 재생성하기 →"
                                         },
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
@@ -471,7 +496,7 @@ fun CurriculumEditScreen(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f),
                     singleLine = true,
-                    enabled = !vm.isApplying && !isApiKeyMissing,
+                    enabled = !vm.isApplying && !isApiKeyMissing && snap != null,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
                         onSend = {
@@ -484,11 +509,66 @@ fun CurriculumEditScreen(
                 Spacer(Modifier.width(8.dp))
                 IconButton(
                     onClick = { vm.sendMessage(vm.inputText) },
-                    enabled = vm.inputText.isNotBlank() && !vm.isChatLoading && !vm.isApplying && !isApiKeyMissing
+                    enabled = vm.inputText.isNotBlank() && !vm.isChatLoading && !vm.isApplying && !isApiKeyMissing && snap != null
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "전송", tint = g.sky)
                 }
             }
         }
+    }
+
+    if (showApplyConfirmDialog) {
+        val preservedCount = snap?.completedUnits?.size ?: 0
+        AlertDialog(
+            onDismissRequest = { showApplyConfirmDialog = false },
+            title = { Text("새 커리큘럼을 적용할까요?", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    if (preservedCount > 0) {
+                        "이미 완료한 1~${preservedCount}단원의 학습·복습 기록은 그대로 보존되며, 현재 진행 중인 단원을 포함한 미완료 단원이 새 커리큘럼으로 교체됩니다."
+                    } else {
+                        "현재 진행 중인 단원을 포함한 미완료 단원이 새 커리큘럼으로 교체됩니다. 계속할까요?"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showApplyConfirmDialog = false
+                        vm.applyRevision()
+                    }
+                ) {
+                    Text("적용하기", color = g.emerald, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showApplyConfirmDialog = false }) {
+                    Text("취소", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("커리큘럼 수정을 취소할까요?", fontWeight = FontWeight.ExtraBold) },
+            text = { Text("아직 변경안이 적용되지 않았습니다. 나가면 대화 내용과 초안이 사라집니다.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onBack()
+                    }
+                ) {
+                    Text("나가기", color = g.coral, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text("계속 수정하기", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }

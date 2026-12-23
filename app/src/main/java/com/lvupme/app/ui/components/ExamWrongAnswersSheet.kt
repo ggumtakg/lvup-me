@@ -120,7 +120,7 @@ fun ExamWrongAnswersBottomSheet(
                     itemsIndexed(
                         items = wrongItems,
                         key = { idx, item -> "wrong_${idx}_${item.questionNumber}" }
-                    ) { _, item ->
+                    ) { idx, item ->
                         GamifiedCard(
                             modifier = Modifier.fillMaxWidth(),
                             borderColor = g.coral.copy(alpha = 0.55f),
@@ -141,7 +141,7 @@ fun ExamWrongAnswersBottomSheet(
                                     )
                                     TappableTtsText(
                                         text = item.prompt,
-                                        keyPrefix = "wrong_prompt_${item.questionNumber}",
+                                        keyPrefix = "wrong_prompt_${idx}_${item.questionNumber}",
                                         ttsEnabled = ttsEnabled,
                                         activeSpeakKey = activeSpeakKey,
                                         onSpeakWord = onSpeakWord,
@@ -193,7 +193,7 @@ fun ExamWrongAnswersBottomSheet(
                                         val ansPrefix = "정답: "
                                         TappableTtsText(
                                             text = "$ansPrefix${item.correctAnswer}",
-                                            keyPrefix = "wrong_ans_${item.questionNumber}",
+                                            keyPrefix = "wrong_ans_${idx}_${item.questionNumber}",
                                             nonTappablePrefixLength = ansPrefix.length,
                                             ttsEnabled = ttsEnabled,
                                             activeSpeakKey = activeSpeakKey,

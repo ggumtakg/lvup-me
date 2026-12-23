@@ -10,14 +10,17 @@ data class LocalGradeResult(
 )
 
 /**
- * Local instant grader for <=3-word short answer questions.
- * - Preserves code/symbol answers (e.g., "()", "!=", ";", "[]") instead of stripping them empty.
- * - Restricts Levenshtein typo tolerance strictly to pure word answers (length >= 5, no digits/code symbols).
+ * Local instant grader for <=3-word short answer and multiple-choice questions.
+ * - Preserves decimals ("3.14" != "314") and programming syntax ("(1, 2)" != "[1, 2]", "run()" != "run").
+ * - Strips only outer wrapping quotes/backticks and trailing natural-language sentence terminators.
+ * - Restricts Levenshtein typo tolerance strictly to pure natural-language words (length >= 5).
  */
 object AnswerGrader {
     const val MAX_SHORT_ANSWER_WORDS = 3
 
     private val PURE_WORD_REGEX = Regex("^[a-z가-힣]+$")
+    private val TRAILING_SENTENCE_PUNCT_REGEX = Regex("(?<=[\\p{L}])[.!,]+$")
+    private val SEPARATED_DIGITS_REGEX = Regex("\\d\\s+\\d")
 
     fun countWords(input: String): Int {
         val trimmed = input.trim()
@@ -26,22 +29,75 @@ object AnswerGrader {
     }
 
     /**
-     * Dynamically allows >=3 words if AI ever generated a longer expected answer,
+     * Dynamically allows >=3 words if AI generated a longer expected answer or accepted synonym,
      * preventing UI soft-locks while normally keeping the 3-word cap.
      */
-    fun maxAllowedWords(expectedAnswer: String): Int {
-        return maxOf(MAX_SHORT_ANSWER_WORDS, countWords(expectedAnswer))
+    fun maxAllowedWords(expectedAnswer: String, acceptedAnswers: List<String> = emptyList()): Int {
+        val acceptedMax = acceptedAnswers.maxOfOrNull { countWords(it) } ?: 0
+        return maxOf(MAX_SHORT_ANSWER_WORDS, countWords(expectedAnswer), acceptedMax)
+    }
+
+    private fun collapseWhitespaceAndQuotes(raw: String): String {
+        return raw.trim()
+            .replace('\u3000', ' ')
+            .replace('‘', '\'')
+            .replace('’', '\'')
+            .replace('“', '"')
+            .replace('”', '"')
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     fun normalize(raw: String): String {
-        val collapsed = raw.trim().lowercase().replace(Regex("\\s+"), " ")
+        val collapsed = collapseWhitespaceAndQuotes(raw).lowercase()
         if (collapsed.isEmpty()) return ""
-        val stripped = collapsed
-            .replace(Regex("[`\"'.,!?;:()\\[\\]]"), "")
+
+        val unwrapped = if (
+            collapsed.length >= 2 &&
+            ((collapsed.startsWith("\"") && collapsed.endsWith("\"") && !collapsed.substring(1, collapsed.length - 1).contains('"')) ||
+                (collapsed.startsWith("`") && collapsed.endsWith("`") && !collapsed.substring(1, collapsed.length - 1).contains('`')))
+        ) {
+            collapsed.substring(1, collapsed.length - 1).trim()
+        } else {
+            collapsed
+        }
+
+        val stripped = unwrapped
+            .replace(TRAILING_SENTENCE_PUNCT_REGEX, "")
             .replace(Regex("\\s+"), " ")
             .trim()
-        // If stripping punctuation wipes out a code/symbol answer (e.g. "()", "!=", ";"), keep symbols
         return stripped.ifEmpty { collapsed }
+    }
+
+    /**
+     * Compares a selected multiple-choice option against [expectedAnswer].
+     * Prioritizes exact and case-insensitive choice matching over normalized matching so distinct
+     * code/numeric distractors (e.g. "run()" vs "run", "'true'" vs "true", "FOO" vs "foo") never collide.
+     */
+    fun isMultipleChoiceMatch(
+        selectedChoice: String,
+        expectedAnswer: String,
+        allChoices: List<String> = emptyList()
+    ): Boolean {
+        val cleanExpected = collapseWhitespaceAndQuotes(expectedAnswer)
+        val cleanSelected = collapseWhitespaceAndQuotes(selectedChoice)
+        if (cleanExpected.isEmpty() || cleanSelected.isEmpty()) return false
+
+        if (allChoices.isNotEmpty()) {
+            val cleanedChoices = allChoices.map { collapseWhitespaceAndQuotes(it) }
+            if (cleanedChoices.any { it == cleanExpected }) {
+                return cleanSelected == cleanExpected
+            }
+            if (cleanedChoices.any { it.equals(cleanExpected, ignoreCase = true) }) {
+                return cleanSelected.equals(cleanExpected, ignoreCase = true)
+            }
+        } else if (cleanSelected == cleanExpected || cleanSelected.equals(cleanExpected, ignoreCase = true)) {
+            return true
+        }
+
+        val normSelected = normalize(selectedChoice)
+        val normExpected = normalize(expectedAnswer)
+        return normSelected.isNotEmpty() && normSelected == normExpected
     }
 
     fun gradeShortAnswer(
@@ -54,17 +110,29 @@ object AnswerGrader {
             return LocalGradeResult(isCorrect = false, confidence = 0f, shouldOfferAiRecheck = false)
         }
 
-        val maxWords = maxAllowedWords(expectedAnswer)
+        val maxWords = maxAllowedWords(expectedAnswer, acceptedAnswers)
         val wordCountExceeded = countWords(userInput) > maxWords
         val targets = (listOf(expectedAnswer) + acceptedAnswers)
             .map { normalize(it) }
             .filter { it.isNotEmpty() }
             .distinct()
 
-        // 1. Exact match (with or without internal spaces)
+        // 1. Exact match (with space-insensitive fallback only when it does not merge separate numbers)
+        val inputHasSeparatedDigits = SEPARATED_DIGITS_REGEX.containsMatchIn(normalizedInput)
         val noSpaceInput = normalizedInput.replace(" ", "")
         for (target in targets) {
-            if (normalizedInput == target || noSpaceInput == target.replace(" ", "")) {
+            if (normalizedInput == target) {
+                return LocalGradeResult(
+                    isCorrect = true,
+                    confidence = 1.0f,
+                    shouldOfferAiRecheck = false,
+                    wordCountExceeded = wordCountExceeded
+                )
+            }
+            if (!inputHasSeparatedDigits &&
+                !SEPARATED_DIGITS_REGEX.containsMatchIn(target) &&
+                noSpaceInput == target.replace(" ", "")
+            ) {
                 return LocalGradeResult(
                     isCorrect = true,
                     confidence = 1.0f,
@@ -74,10 +142,12 @@ object AnswerGrader {
             }
         }
 
-        // 2. Minor typo tolerance ONLY for pure natural-language words >= 5 chars (no digits/code tokens)
+        // 2. Minor typo tolerance ONLY for pure natural-language words >= 6 chars (or >= 5 with matching first letter)
         if (PURE_WORD_REGEX.matches(normalizedInput)) {
             for (target in targets) {
-                if (target.length >= 5 && PURE_WORD_REGEX.matches(target) && levenshtein(normalizedInput, target) <= 1) {
+                val eligibleLength = target.length >= 6 ||
+                    (target.length == 5 && normalizedInput.firstOrNull() == target.firstOrNull())
+                if (eligibleLength && PURE_WORD_REGEX.matches(target) && levenshtein(normalizedInput, target) <= 1) {
                     return LocalGradeResult(
                         isCorrect = true,
                         confidence = 0.85f,

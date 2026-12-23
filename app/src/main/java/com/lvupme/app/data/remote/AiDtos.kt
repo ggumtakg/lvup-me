@@ -27,7 +27,9 @@ data class LevelTestQuestionDto(
     val choices: List<String> = emptyList(),
     val answerText: String,
     val acceptedAnswers: List<String> = emptyList(),
-    val explanation: String = ""
+    val explanation: String = "",
+    val cardId: Long = 0L,
+    val questionId: Long = 0L
 )
 
 @Serializable
@@ -52,23 +54,23 @@ data class LevelEvaluationDto(
 
 @Serializable
 data class GeneratedQuizDto(
-    val type: String, // MULTIPLE_CHOICE or SHORT_ANSWER
-    val prompt: String,
+    val type: String = "", // MULTIPLE_CHOICE or SHORT_ANSWER
+    val prompt: String = "",
     val choices: List<String> = emptyList(),
-    val answerText: String,
+    val answerText: String = "",
     val acceptedAnswers: List<String> = emptyList(),
     val wrongReason: String = ""
 )
 
 @Serializable
 data class GeneratedCardDto(
-    val title: String,
-    val microSummary: String,
-    val detailExplanation: String,
+    val title: String = "",
+    val microSummary: String = "",
+    val detailExplanation: String = "",
     val exampleText: String = "",
     val ttsText: String = "",
-    val multipleChoice: GeneratedQuizDto,
-    val shortAnswer: GeneratedQuizDto
+    val multipleChoice: GeneratedQuizDto = GeneratedQuizDto(),
+    val shortAnswer: GeneratedQuizDto = GeneratedQuizDto()
 )
 
 @Serializable
@@ -78,13 +80,13 @@ data class UnitContentBatchDto(
 
 @Serializable
 data class ReinforceCardDto(
-    val title: String,
-    val microSummary: String,
-    val detailExplanation: String,
+    val title: String = "",
+    val microSummary: String = "",
+    val detailExplanation: String = "",
     val exampleText: String = "",
     val ttsText: String = "",
-    val multipleChoice: GeneratedQuizDto,
-    val shortAnswer: GeneratedQuizDto
+    val multipleChoice: GeneratedQuizDto = GeneratedQuizDto(),
+    val shortAnswer: GeneratedQuizDto = GeneratedQuizDto()
 )
 
 @Serializable

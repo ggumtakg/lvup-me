@@ -240,7 +240,8 @@ class SrsScheduler {
                 val st = states[card.id] ?: defaultReviewState(card)
                 val errorRate = if (st.totalAttempts == 0) 0.35
                 else (st.wrongCount.toDouble() + 0.5) / (st.totalAttempts.toDouble() + 1.0)
-                val errorWeight = 1.0 + (errorRate * 3.0) + (min(st.wrongCount, 6) * 0.45)
+                val decayedWrongs = max(0.0, min(st.wrongCount, 6).toDouble() - (st.consecutiveCorrect * 0.5))
+                val errorWeight = 1.0 + (errorRate * 3.0) + (decayedWrongs * 0.45)
 
                 val dueWeight = when {
                     st.nextReviewAt <= 0L -> 1.3
@@ -248,10 +249,11 @@ class SrsScheduler {
                         val overdueHours = (nowMillis - st.nextReviewAt) / 3_600_000.0
                         1.5 + min(overdueHours / 24.0, 2.0)
                     }
-                    else -> 0.55
+                    else -> 0.40
                 }
                 val weakBonus = if (st.isWeak) 1.5 else 1.0
-                errorWeight * dueWeight * weakBonus
+                val overdueFloorBoost = if (st.nextReviewAt in 1..nowMillis) 1.5 else 0.0
+                (errorWeight * dueWeight * weakBonus) + overdueFloorBoost
             }.thenBy { card ->
                 -(states[card.id]?.lastReviewedAt ?: 0L)
             }.thenBy { card ->

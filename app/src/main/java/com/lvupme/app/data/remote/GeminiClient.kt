@@ -3,8 +3,12 @@ package com.lvupme.app.data.remote
 import com.lvupme.app.data.local.AppSettings
 import com.lvupme.app.data.local.QuestionType
 import com.lvupme.app.data.local.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -15,6 +19,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 class GeminiApiException(
@@ -118,8 +123,13 @@ class GeminiClient(
     private suspend fun executeWithRetry(request: Request, maxRetries: Int = 2): String {
         var lastException: Exception? = null
         for (attempt in 0..maxRetries) {
+            currentCoroutineContext().ensureActive()
+            val call = httpClient.newCall(request)
+            val cancelHandle = currentCoroutineContext().job.invokeOnCompletion {
+                call.cancel()
+            }
             try {
-                httpClient.newCall(request).execute().use { response ->
+                call.execute().use { response ->
                     val text = response.body?.string().orEmpty()
                     if (response.isSuccessful) {
                         return text
@@ -136,10 +146,27 @@ class GeminiClient(
                     if (!retryable || attempt == maxRetries) throw ex
                     lastException = ex
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: GeminiApiException) {
                 if (!e.isRetryable || attempt == maxRetries) throw e
                 lastException = e
+            } catch (e: SocketTimeoutException) {
+                if (!currentCoroutineContext().job.isActive) {
+                    throw CancellationException("AI 요청이 취소되었습니다.", e)
+                }
+                val ex = GeminiApiException(
+                    message = "AI 서버 응답 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.",
+                    isRetryable = true,
+                    cause = e
+                )
+                // Avoid stacking 3x60s (=180s) timeouts; retry a read timeout at most once
+                if (attempt >= 1 || attempt == maxRetries) throw ex
+                lastException = ex
             } catch (e: IOException) {
+                if (call.isCanceled() || !currentCoroutineContext().job.isActive) {
+                    throw CancellationException("AI 요청이 취소되었습니다.", e)
+                }
                 val ex = GeminiApiException(
                     message = "네트워크 연결에 실패했습니다. 인터넷 상태를 확인해 주세요.",
                     isRetryable = true,
@@ -147,6 +174,8 @@ class GeminiClient(
                 )
                 if (attempt == maxRetries) throw ex
                 lastException = ex
+            } finally {
+                cancelHandle.dispose()
             }
             delay(800L * (1L shl attempt))
         }
@@ -160,7 +189,7 @@ class GeminiClient(
         overrideApiKey: String? = null,
         overrideModel: String? = null
     ): T = withContext(Dispatchers.IO) {
-        val apiKey = (overrideApiKey?.trim()?.takeIf { it.isNotEmpty() }) ?: settingsRepository.getApiKey()
+        val apiKey = if (overrideApiKey != null) overrideApiKey.trim() else settingsRepository.getApiKey()
         if (apiKey.isBlank()) {
             throw GeminiApiException("Gemini API 키가 설정되지 않았습니다. 설정 탭에서 API 키를 입력해 주세요.", httpCode = 401)
         }
@@ -213,7 +242,7 @@ class GeminiClient(
     )
 
     suspend fun listAvailableModels(overrideApiKey: String? = null): List<GeminiModelInfo> = withContext(Dispatchers.IO) {
-        val apiKey = (overrideApiKey?.trim()?.takeIf { it.isNotEmpty() }) ?: settingsRepository.getApiKey()
+        val apiKey = if (overrideApiKey != null) overrideApiKey.trim() else settingsRepository.getApiKey()
         if (apiKey.isBlank()) {
             throw GeminiApiException("먼저 Gemini API 키를 입력해 주세요.", httpCode = 401)
         }
@@ -298,21 +327,91 @@ class GeminiClient(
     }
 
     private fun normalizeQuestions(questions: List<LevelTestQuestionDto>): List<LevelTestQuestionDto> {
-        return questions.mapIndexed { idx, q ->
-            val cleanType = if (q.type == QuestionType.SHORT_ANSWER) QuestionType.SHORT_ANSWER else QuestionType.MULTIPLE_CHOICE
-            val normalizedChoices = if (cleanType == QuestionType.MULTIPLE_CHOICE) {
-                val base = q.choices.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                if (q.answerText.trim() in base) base
-                else (base.take(3) + q.answerText.trim()).filter { it.isNotEmpty() }.distinct()
-            } else emptyList()
+        return questions
+            .filter { it.prompt.isNotBlank() && it.answerText.isNotBlank() }
+            .mapIndexed { idx, q ->
+                val rawAns = q.answerText.trim()
+                val rawChoices = q.choices.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                val resolvedAnsAndChoices = if (q.type != QuestionType.SHORT_ANSWER && rawChoices.isNotEmpty()) {
+                    resolveMultipleChoiceOptions(rawChoices, rawAns)
+                } else {
+                    rawAns to emptyList()
+                }
+                val finalAns = resolvedAnsAndChoices.first
+                val finalChoices = resolvedAnsAndChoices.second
+                val cleanType = if (q.type == QuestionType.SHORT_ANSWER || finalChoices.size < 2) {
+                    QuestionType.SHORT_ANSWER
+                } else {
+                    QuestionType.MULTIPLE_CHOICE
+                }
 
-            q.copy(
-                id = if (q.id > 0) q.id else idx + 1,
-                type = cleanType,
-                choices = normalizedChoices,
-                answerText = q.answerText.trim(),
-                acceptedAnswers = (q.acceptedAnswers + q.answerText).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            )
+                q.copy(
+                    id = if (q.id > 0) q.id else idx + 1,
+                    type = cleanType,
+                    prompt = q.prompt.trim(),
+                    choices = if (cleanType == QuestionType.MULTIPLE_CHOICE) finalChoices else emptyList(),
+                    answerText = finalAns,
+                    acceptedAnswers = (q.acceptedAnswers + finalAns + rawAns)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                )
+            }
+    }
+
+    companion object {
+        private val LETTER_ONLY_MAP = mapOf("A" to 0, "B" to 1, "C" to 2, "D" to 3)
+        private val DIGIT_INDEX_MAP = mapOf("1" to 0, "2" to 1, "3" to 2, "4" to 3)
+        private val NUMERIC_LITERAL_REGEX = Regex("^-?\\d+(?:[.,]\\d+)?$")
+
+        /**
+         * Reconciles AI-generated MC choices against [rawAnswer] while preserving intentional
+         * case-sensitive distractors (e.g. ["FOO", "foo"]) and numeric choices (e.g. ["1.0", "2.0"]).
+         */
+        fun resolveMultipleChoiceOptions(rawChoices: List<String>, rawAnswer: String): Pair<String, List<String>> {
+            val ans = rawAnswer.trim()
+            val exactDistinct = rawChoices.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (exactDistinct.isEmpty()) return ans to emptyList()
+
+            // 1a. Exact match already in choices
+            if (ans in exactDistinct) {
+                return ans to exactDistinct
+            }
+
+            // 1b. Case-insensitive match ONLY when unambiguous (single matching choice, so ["FOO", "foo"] isn't collapsed)
+            val caseMatches = exactDistinct.filter { it.equals(ans, ignoreCase = true) }
+            if (caseMatches.size == 1) {
+                return caseMatches.first() to exactDistinct
+            }
+
+            // 2a. Letter index ("A".."D") when choices themselves are not single letters
+            val normalizedKey = ans.uppercase().removeSuffix(".").removeSuffix(")")
+            val letterIdx = LETTER_ONLY_MAP[normalizedKey]
+            if (letterIdx != null && letterIdx in exactDistinct.indices && exactDistinct.all { it.length > 1 }) {
+                return exactDistinct[letterIdx] to exactDistinct
+            }
+
+            // 2b. Numeric index ("1".."4") ONLY when choices are non-numeric prose/phrases
+            val digitIdx = DIGIT_INDEX_MAP[normalizedKey]
+            if (digitIdx != null &&
+                digitIdx in exactDistinct.indices &&
+                exactDistinct.none { NUMERIC_LITERAL_REGEX.matches(it) }
+            ) {
+                return exactDistinct[digitIdx] to exactDistinct
+            }
+
+            // 3. Choice has leading label with mandatory whitespace (e.g. "A. LEFT JOIN" vs "LEFT JOIN", never "1.0")
+            val strippedPrefixMatch = exactDistinct.firstOrNull { choice ->
+                val stripped = choice.replace(Regex("^[A-Da-d1-4][.)]\\s+"), "")
+                stripped != choice && stripped.equals(ans, ignoreCase = true)
+            }
+            if (strippedPrefixMatch != null) {
+                return strippedPrefixMatch to exactDistinct
+            }
+
+            // 4. Answer genuinely missing from choices -> include answer alongside up to 3 distractors
+            val merged = (exactDistinct.take(3) + ans).distinct()
+            return ans to merged
         }
     }
 

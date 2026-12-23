@@ -1,5 +1,6 @@
 package com.lvupme.app.ui.study
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -83,6 +84,8 @@ import com.lvupme.app.ui.theme.game
 import com.lvupme.app.ui.viewmodel.StudyViewModel
 import com.lvupme.app.ui.viewmodel.lvUpViewModelFactory
 
+import kotlinx.serialization.json.Json
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StudyScreen(
@@ -91,6 +94,7 @@ fun StudyScreen(
     initialPinnedCardId: Long? = null,
     initialFocusUnitId: Long? = null,
     initialExtraPractice: Boolean = false,
+    onPinnedCardConsumed: () -> Unit = {},
     onBack: () -> Unit,
     onOpenExam: (subjectId: Long, unitId: Long?) -> Unit,
     onEditCurriculum: (subjectId: Long) -> Unit = {}
@@ -116,23 +120,34 @@ fun StudyScreen(
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
     val activeSpeakKey by container.ttsHelper.activeSpeakKeyFlow.collectAsState()
 
-    var showUnitsSheet by remember { mutableStateOf(false) }
+    var showUnitsSheet by rememberSaveable { mutableStateOf(false) }
     var showExpansionDialog by rememberSaveable { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+    val unitById = remember(unitProgressList) {
+        unitProgressList.orEmpty().associate { it.unit.id to it.unit }
+    }
+    val json = remember { Json { ignoreUnknownKeys = true } }
+
+    // Prevent accidental Back press during in-flight AI semantic regrading from committing local WRONG
+    BackHandler(enabled = vm.isAiRechecking) { }
 
     val openExamSafely: (Long?) -> Unit = { targetUnitId ->
+        container.ttsHelper.stop()
         vm.flushPendingCommit()
         onOpenExam(subjectId, targetUnitId)
     }
 
     val openUnitsSheetSafely: () -> Unit = {
         if (!vm.isAiRechecking) {
-            vm.flushPendingCommit()
+            container.ttsHelper.stop()
+            // Do NOT flush pendingCommit merely from peeking at the units sheet so 'AI 재채점' stays available
             showUnitsSheet = true
         }
     }
 
     val openExpansionSafely: () -> Unit = {
         if (!vm.isAiRechecking) {
+            container.ttsHelper.stop()
             vm.flushPendingCommit()
             showExpansionDialog = true
         }
@@ -147,7 +162,14 @@ fun StudyScreen(
     }
 
     LaunchedEffect(initialPinnedCardId) {
-        vm.applyPinnedCard(initialPinnedCardId)
+        if (initialPinnedCardId != null && initialPinnedCardId > 0L) {
+            vm.applyPinnedCard(initialPinnedCardId)
+            onPinnedCardConsumed()
+        }
+    }
+
+    LaunchedEffect(vm.currentScheduled?.card?.id, vm.currentScheduled?.question?.id, vm.showUnitCompleteGate, vm.showPastReviewCompleteGate) {
+        scrollState.scrollTo(0)
     }
 
     LaunchedEffect(initialFocusUnitId) {
@@ -185,7 +207,7 @@ fun StudyScreen(
                     containerColor = Color.Transparent
                 ),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, enabled = !vm.isAiRechecking) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
                     }
                 },
@@ -266,7 +288,7 @@ fun StudyScreen(
                 .padding(innerPadding)
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Contextual top banners
@@ -735,16 +757,21 @@ fun StudyScreen(
                     val card = scheduled.card
                     val q = scheduled.question
                     val letters = listOf("A", "B", "C", "D")
-                    val maxWords = AnswerGrader.maxAllowedWords(q.answerText)
+                    val acceptedList = remember(q.id, q.acceptedAnswersJson) {
+                        runCatching { json.decodeFromString<List<String>>(q.acceptedAnswersJson) }.getOrDefault(emptyList())
+                    }
+                    val maxWords = AnswerGrader.maxAllowedWords(q.answerText, acceptedList)
+                    val cardActualUnit = unitById[card.unitId]
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             when {
                                 vm.isPastUnitReviewMode -> {
@@ -850,9 +877,11 @@ fun StudyScreen(
                         Column(Modifier.padding(20.dp)) {
                             Text(
                                 text = when {
-                                    vm.isPastUnitReviewMode -> "${vm.activeUnit?.orderIndex ?: ""}단원 · ${vm.activeUnit?.title ?: ""}"
-                                    vm.allUnitsCompleted -> "${card.unitOrderIndex}단원 복습 · 전체 커리큘럼 완료 🎉"
-                                    else -> "${vm.activeUnit?.orderIndex ?: ""}단원 · ${vm.activeUnit?.title ?: ""}"
+                                    vm.isPastUnitReviewMode -> "${vm.activeUnit?.orderIndex ?: card.unitOrderIndex}단원 · ${vm.activeUnit?.title ?: ""}"
+                                    vm.allUnitsCompleted -> "${card.unitOrderIndex}단원${cardActualUnit?.let { " · ${it.title}" } ?: ""} · 전체 커리큘럼 완료 🎉"
+                                    scheduled.isFromPastReview || (vm.activeUnit != null && card.unitId != vm.activeUnit?.id) ->
+                                        "${cardActualUnit?.orderIndex ?: card.unitOrderIndex}단원 복습${cardActualUnit?.let { " · ${it.title}" } ?: ""}"
+                                    else -> "${vm.activeUnit?.orderIndex ?: card.unitOrderIndex}단원 · ${vm.activeUnit?.title ?: ""}"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -889,7 +918,11 @@ fun StudyScreen(
                                     icon = Icons.AutoMirrored.Filled.MenuBook,
                                     onClick = { vm.toggleLessonCard() }
                                 )
-                                val theoryTargetUnitId = if (vm.allUnitsCompleted && !vm.isPastUnitReviewMode) {
+                                val theoryTargetUnitId = if (
+                                    (vm.allUnitsCompleted && !vm.isPastUnitReviewMode) ||
+                                    scheduled.isFromPastReview ||
+                                    (vm.activeUnit != null && card.unitId != vm.activeUnit?.id)
+                                ) {
                                     card.unitId
                                 } else {
                                     vm.activeUnit?.id
@@ -981,7 +1014,7 @@ fun StudyScreen(
                     if (q.type == QuestionType.MULTIPLE_CHOICE && vm.shuffledChoices.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             vm.shuffledChoices.forEachIndexed { idx, choice ->
-                                val isThisAnswer = AnswerGrader.normalize(choice) == AnswerGrader.normalize(q.answerText)
+                                val isThisAnswer = AnswerGrader.isMultipleChoiceMatch(choice, q.answerText, vm.shuffledChoices)
                                 val visualState = when {
                                     !vm.answered -> ChoiceVisualState.IDLE
                                     isThisAnswer -> ChoiceVisualState.CORRECT
@@ -1190,6 +1223,7 @@ fun StudyScreen(
             currentFocusUnitId = if (vm.isPastUnitReviewMode) vm.focusUnitId else null,
             onDismiss = { showUnitsSheet = false },
             onStudyUnit = { unitId, isPastCompleted ->
+                vm.flushPendingCommit()
                 vm.switchToUnit(if (isPastCompleted) unitId else null)
             },
             onExamUnit = { unitId ->
@@ -1201,7 +1235,10 @@ fun StudyScreen(
             onExpandCurriculum = openExpansionSafely,
             onEditCurriculumWithAi = openEditCurriculumSafely,
             onReturnToActiveProgress = if (vm.isPastUnitReviewMode) {
-                { vm.switchToUnit(null) }
+                {
+                    vm.flushPendingCommit()
+                    vm.switchToUnit(null)
+                }
             } else null
         )
     }

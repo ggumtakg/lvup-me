@@ -1,5 +1,6 @@
 package com.lvupme.app.ui.onboarding
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -23,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,10 +35,15 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -75,10 +82,25 @@ fun OnboardingChatScreen(
     )
     val listState = rememberLazyListState()
     val g = MaterialTheme.game
+    var showDiscardDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(vm.messages.size) {
-        if (vm.messages.isNotEmpty()) {
-            listState.animateScrollToItem(vm.messages.lastIndex)
+    val hasConversation = vm.messages.size > 1 || vm.readyProposal != null
+    val handleBack: () -> Unit = {
+        if (hasConversation) showDiscardDialog = true else onBack()
+    }
+    BackHandler(enabled = hasConversation) {
+        handleBack()
+    }
+
+    LaunchedEffect(vm.messages.size, vm.readyProposal, vm.isLoading, vm.errorMsg) {
+        val totalItems = listState.layoutInfo.totalItemsCount
+        val target = when {
+            vm.readyProposal != null || vm.errorMsg != null || vm.isLoading ->
+                maxOf(vm.messages.size, totalItems - 1)
+            else -> vm.messages.lastIndex
+        }
+        if (target >= 0) {
+            runCatching { listState.animateScrollToItem(target) }
         }
     }
 
@@ -94,7 +116,7 @@ fun OnboardingChatScreen(
                 ),
                 title = { Text("AI와 과목·상세분야 결정", fontWeight = FontWeight.ExtraBold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = handleBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
                     }
                 }
@@ -309,5 +331,28 @@ fun OnboardingChatScreen(
                 }
             }
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("과목 설계 대화를 종료할까요?", fontWeight = FontWeight.ExtraBold) },
+            text = { Text("지금 나가면 진행 중인 AI 과목 설계 대화 내용이 사라집니다.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onBack()
+                    }
+                ) {
+                    Text("나가기", color = g.coral, fontWeight = FontWeight.ExtraBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) {
+                    Text("계속 대화하기", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }

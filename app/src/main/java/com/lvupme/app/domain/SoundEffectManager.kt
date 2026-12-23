@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 enum class SoundCue {
     CORRECT,
@@ -42,11 +43,10 @@ class SoundEffectManager(
 ) {
     private val appContext = context.applicationContext
     @Volatile
-    private var enabled: Boolean = false
+    private var enabled: Boolean = true
 
     private val loadedSampleIds = ConcurrentHashMap.newKeySet<Int>()
-    @Volatile
-    private var pendingPlay: PendingCuePlay? = null
+    private val pendingPlay = AtomicReference<PendingCuePlay?>(null)
 
     private val soundPool: SoundPool = SoundPool.Builder()
         .setMaxStreams(4)
@@ -64,9 +64,8 @@ class SoundEffectManager(
         soundPool.setOnLoadCompleteListener { _, sampleId, status ->
             if (status != 0) return@setOnLoadCompleteListener
             loadedSampleIds.add(sampleId)
-            val pending = pendingPlay
-            if (pending != null && pending.sampleId == sampleId) {
-                pendingPlay = null
+            val pending = pendingPlay.get()
+            if (pending != null && pending.sampleId == sampleId && pendingPlay.compareAndSet(pending, null)) {
                 val ageMs = System.currentTimeMillis() - pending.requestedAtMillis
                 if (ageMs in 0L..1_500L && (pending.forcePreview || enabled)) {
                     playLoadedSample(pending.cue, sampleId)
@@ -111,11 +110,13 @@ class SoundEffectManager(
         if (!forcePreview && !enabled) return
         val id = soundIds[cue] ?: return
         if (id !in loadedSampleIds) {
-            pendingPlay = PendingCuePlay(
-                cue = cue,
-                sampleId = id,
-                requestedAtMillis = System.currentTimeMillis(),
-                forcePreview = forcePreview
+            pendingPlay.set(
+                PendingCuePlay(
+                    cue = cue,
+                    sampleId = id,
+                    requestedAtMillis = System.currentTimeMillis(),
+                    forcePreview = forcePreview
+                )
             )
             return
         }

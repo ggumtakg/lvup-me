@@ -26,10 +26,14 @@ import com.lvupme.app.domain.ScheduledQuestion
 import com.lvupme.app.domain.SrsScheduler
 import com.lvupme.app.notification.NotificationHelper
 import com.lvupme.app.widget.LvUpWidget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -52,6 +56,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class SubjectDashboardItem(
     val subject: SubjectEntity,
@@ -87,7 +92,8 @@ data class UnitReadiness(
     val totalCards: Int = 0,
     val allUnitsCompleted: Boolean = false,
     val isFocusUnitReview: Boolean = false,
-    val focusRoundTotalCards: Int = totalCards
+    val focusRoundTotalCards: Int = totalCards,
+    val anyCardAttempted: Boolean = false
 )
 
 data class ReinforcementEvent(
@@ -162,8 +168,9 @@ class LearningRepository(
     private val json = Json { ignoreUnknownKeys = true }
     private val prefetchMutex = Mutex()
     private val expansionMutex = Mutex()
+    private val dataEpoch = AtomicLong(0L)
     private val expansionStates = MutableStateFlow<Map<Long, CurriculumExpansionUiState>>(emptyMap())
-    private val inFlightReinforcementCardIds = ConcurrentHashMap.newKeySet<Long>()
+    private val inFlightReinforcementEpochs = ConcurrentHashMap<Long, Long>()
     private val _reinforcementEvents = MutableSharedFlow<ReinforcementEvent>(
         extraBufferCapacity = 8,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
@@ -195,12 +202,15 @@ class LearningRepository(
     }
 
     fun clearAllCurriculumExpansionStates() {
+        dataEpoch.incrementAndGet()
+        inFlightReinforcementEpochs.clear()
         expansionStates.value = emptyMap()
     }
 
     suspend fun <T> withExclusiveDataLock(block: suspend () -> T): T =
         expansionMutex.withLock {
             prefetchMutex.withLock {
+                dataEpoch.incrementAndGet()
                 block()
             }
         }
@@ -226,12 +236,20 @@ class LearningRepository(
             runCatching {
                 expandCurriculumToNextStage(subjectId)
             }.onSuccess { result ->
-                expansionStates.update { it + (subjectId to CurriculumExpansionUiState.Success(result)) }
+                if (db.subjectDao().getById(subjectId) != null) {
+                    expansionStates.update { it + (subjectId to CurriculumExpansionUiState.Success(result)) }
+                } else {
+                    expansionStates.update { it - subjectId }
+                }
             }.onFailure { e ->
-                expansionStates.update {
-                    it + (subjectId to CurriculumExpansionUiState.Error(
-                        e.message ?: "다음 단계 커리큘럼 생성에 실패했습니다."
-                    ))
+                if (db.subjectDao().getById(subjectId) != null) {
+                    expansionStates.update {
+                        it + (subjectId to CurriculumExpansionUiState.Error(
+                            e.message ?: "다음 단계 커리큘럼 생성에 실패했습니다."
+                        ))
+                    }
+                } else {
+                    expansionStates.update { it - subjectId }
                 }
             }
         }
@@ -614,13 +632,16 @@ class LearningRepository(
             "적용할 새 단원이 없습니다. AI와 대화를 통해 재구성할 단원을 먼저 생성해 주세요."
         }
 
+        var removedUnitIds: List<Long> = emptyList()
         val applyResult = prefetchMutex.withLock {
+            dataEpoch.incrementAndGet()
             withContext(NonCancellable) {
                 db.withTransaction {
                     val latestSubject = db.subjectDao().getById(subjectId)
                         ?: error("과목을 찾을 수 없습니다.")
                     val currentUnits = db.curriculumDao().getUnits(subjectId).sortedBy { it.orderIndex }
                     val completedUnits = currentUnits.filter { it.status == UnitStatus.COMPLETED }
+                    removedUnitIds = currentUnits.filter { it.status != UnitStatus.COMPLETED }.map { it.id }
                     val completedTitleSet = completedUnits.mapTo(HashSet()) { it.title.trim().lowercase() }
 
                     val deduplicated = rawClean
@@ -631,11 +652,13 @@ class LearningRepository(
                             }
                         }
 
-                    // Ensure completed units have contiguous 1..K orderIndex before appending remaining units
+                    // Ensure completed units (and denormalized card/review unitOrderIndex) stay contiguous 1..K
                     completedUnits.forEachIndexed { idx, compUnit ->
                         val expectedOrder = idx + 1
                         if (compUnit.orderIndex != expectedOrder) {
-                            db.curriculumDao().update(compUnit.copy(orderIndex = expectedOrder))
+                            db.curriculumDao().updateUnitOrderIndex(compUnit.id, expectedOrder)
+                            db.cardDao().updateUnitOrderIndexByUnit(compUnit.id, expectedOrder)
+                            db.reviewDao().updateUnitOrderIndexByUnit(compUnit.id, expectedOrder)
                         }
                     }
 
@@ -682,6 +705,9 @@ class LearningRepository(
             }
         }
 
+        if (removedUnitIds.isNotEmpty()) {
+            settingsRepository.removeViewedTheoryUnits(removedUnitIds)
+        }
         clearCurriculumExpansionState(subjectId)
         runCatching { ensureActiveUnitPrefetched(subjectId) }
         syncLockScreenNotification(forcePostIfEnabled = false)
@@ -697,13 +723,15 @@ class LearningRepository(
     }
 
     suspend fun updateSubjectTts(subjectId: Long, enabled: Boolean, locale: String) {
-        val subject = db.subjectDao().getById(subjectId) ?: return
-        db.subjectDao().update(subject.copy(ttsEnabled = enabled, ttsLocale = locale))
+        db.subjectDao().updateSubjectTts(subjectId, enabled, locale)
     }
 
     suspend fun deleteSubject(subject: SubjectEntity) {
+        dataEpoch.incrementAndGet()
         expansionStates.update { it - subject.id }
+        var deletedUnitIds: List<Long> = emptyList()
         val remainingEmpty = db.withTransaction {
+            deletedUnitIds = db.curriculumDao().getUnits(subject.id).map { it.id }
             db.attemptDao().deleteBySubject(subject.id)
             db.subjectDao().delete(subject)
             val remaining = db.subjectDao().getAll()
@@ -712,6 +740,10 @@ class LearningRepository(
             }
             remaining.isEmpty()
         }
+        if (deletedUnitIds.isNotEmpty()) {
+            settingsRepository.removeViewedTheoryUnits(deletedUnitIds)
+        }
+        expansionStates.update { it - subject.id }
         if (remainingEmpty) {
             NotificationHelper.cancelLockScreenCard(context)
         } else {
@@ -753,7 +785,7 @@ class LearningRepository(
 
         val savedCount = saveGeneratedCards(subject.id, unit, batch.cards)
         if (savedCount == 0) return 0
-        db.curriculumDao().update(unit.copy(isPrefetched = true))
+        db.curriculumDao().markUnitPrefetched(unit.id)
         refreshWidget()
         return savedCount
     }
@@ -779,7 +811,7 @@ class LearningRepository(
                 val existing = db.cardDao().getByUnit(latestUnit.id)
                 if (existing.isNotEmpty() && (latestUnit.isPrefetched || existing.size >= batchSize)) {
                     if (!latestUnit.isPrefetched) {
-                        db.curriculumDao().update(latestUnit.copy(isPrefetched = true))
+                        db.curriculumDao().markUnitPrefetched(latestUnit.id)
                     }
                     alreadyReadyUnits++
                     continue
@@ -799,7 +831,7 @@ class LearningRepository(
                 )
                 val saved = saveGeneratedCards(subject.id, latestUnit, batch.cards)
                 if (saved > 0) {
-                    db.curriculumDao().update(latestUnit.copy(isPrefetched = true))
+                    db.curriculumDao().markUnitPrefetched(latestUnit.id)
                     generatedUnits++
                     generatedCards += saved
                 }
@@ -818,7 +850,10 @@ class LearningRepository(
         prefetchUpcomingForAllSubjectsDetailed().generatedCards
 
     private fun hasCompleteQuestion(dto: GeneratedCardDto): Boolean {
-        val hasMc = dto.multipleChoice.answerText.isNotBlank() && dto.multipleChoice.prompt.isNotBlank()
+        val mcResolved = if (dto.multipleChoice.answerText.isNotBlank() && dto.multipleChoice.prompt.isNotBlank()) {
+            GeminiClient.resolveMultipleChoiceOptions(dto.multipleChoice.choices, dto.multipleChoice.answerText).second
+        } else emptyList()
+        val hasMc = mcResolved.size >= 2
         val hasSa = dto.shortAnswer.answerText.isNotBlank() && dto.shortAnswer.prompt.isNotBlank()
         return dto.title.isNotBlank() && (hasMc || hasSa)
     }
@@ -830,13 +865,16 @@ class LearningRepository(
     ): Int {
         val validCards = cards.filter { hasCompleteQuestion(it) }
         if (validCards.isEmpty()) return 0
+        var savedCount = 0
         db.withTransaction {
+            val latestUnit = db.curriculumDao().getById(unit.id) ?: return@withTransaction
+            if (latestUnit.subjectId != subjectId) return@withTransaction
             for (dto in validCards) {
                 val cardId = db.cardDao().insert(
                     LearningCardEntity(
                         subjectId = subjectId,
-                        unitId = unit.id,
-                        unitOrderIndex = unit.orderIndex,
+                        unitId = latestUnit.id,
+                        unitOrderIndex = latestUnit.orderIndex,
                         title = dto.title.trim(),
                         microSummary = dto.microSummary.trim(),
                         detailExplanation = dto.detailExplanation.trim(),
@@ -849,34 +887,41 @@ class LearningRepository(
                     ReviewStateEntity(
                         cardId = cardId,
                         subjectId = subjectId,
-                        unitId = unit.id,
-                        unitOrderIndex = unit.orderIndex
+                        unitId = latestUnit.id,
+                        unitOrderIndex = latestUnit.orderIndex
                     )
                 )
                 val questionsToInsert = mutableListOf<QuizQuestionEntity>()
-                val mcAnswer = dto.multipleChoice.answerText.trim()
-                if (mcAnswer.isNotEmpty() && dto.multipleChoice.prompt.isNotBlank()) {
-                    val mcChoices = dto.multipleChoice.choices.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                        .let { list -> if (mcAnswer in list) list else (list.take(3) + mcAnswer).distinct() }
-                    questionsToInsert += QuizQuestionEntity(
-                        subjectId = subjectId,
-                        unitId = unit.id,
-                        cardId = cardId,
-                        type = QuestionType.MULTIPLE_CHOICE,
-                        prompt = dto.multipleChoice.prompt.trim(),
-                        choicesJson = json.encodeToString(mcChoices),
-                        answerText = mcAnswer,
-                        acceptedAnswersJson = json.encodeToString(
-                            (dto.multipleChoice.acceptedAnswers + mcAnswer).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                        ),
-                        wrongReason = dto.multipleChoice.wrongReason.trim()
+                val rawMcAnswer = dto.multipleChoice.answerText.trim()
+                if (rawMcAnswer.isNotEmpty() && dto.multipleChoice.prompt.isNotBlank()) {
+                    val (resolvedMcAnswer, mcChoices) = GeminiClient.resolveMultipleChoiceOptions(
+                        dto.multipleChoice.choices,
+                        rawMcAnswer
                     )
+                    if (mcChoices.size >= 2) {
+                        questionsToInsert += QuizQuestionEntity(
+                            subjectId = subjectId,
+                            unitId = latestUnit.id,
+                            cardId = cardId,
+                            type = QuestionType.MULTIPLE_CHOICE,
+                            prompt = dto.multipleChoice.prompt.trim(),
+                            choicesJson = json.encodeToString(mcChoices),
+                            answerText = resolvedMcAnswer,
+                            acceptedAnswersJson = json.encodeToString(
+                                (dto.multipleChoice.acceptedAnswers + resolvedMcAnswer + rawMcAnswer)
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .distinct()
+                            ),
+                            wrongReason = dto.multipleChoice.wrongReason.trim()
+                        )
+                    }
                 }
                 val saAnswer = dto.shortAnswer.answerText.trim()
                 if (saAnswer.isNotEmpty() && dto.shortAnswer.prompt.isNotBlank()) {
                     questionsToInsert += QuizQuestionEntity(
                         subjectId = subjectId,
-                        unitId = unit.id,
+                        unitId = latestUnit.id,
                         cardId = cardId,
                         type = QuestionType.SHORT_ANSWER,
                         prompt = dto.shortAnswer.prompt.trim(),
@@ -891,9 +936,10 @@ class LearningRepository(
                 if (questionsToInsert.isNotEmpty()) {
                     db.quizDao().insertAll(questionsToInsert)
                 }
+                savedCount++
             }
         }
-        return validCards.size
+        return savedCount
     }
 
     suspend fun nextStudyQuestion(
@@ -1056,7 +1102,8 @@ class LearningRepository(
         state: ReviewStateEntity
     ): Boolean {
         if (card.isAiReinforced) return false
-        if (!inFlightReinforcementCardIds.add(card.id)) return false
+        val startEpoch = dataEpoch.get()
+        if (inFlightReinforcementEpochs.putIfAbsent(card.id, startEpoch) != null) return false
         return try {
             val preCheck = db.reviewDao().getByCard(card.id)
             if (preCheck?.reinforcementGenerated == true) return false
@@ -1072,40 +1119,48 @@ class LearningRepository(
             )
             if (dto.title.isBlank()) return false
 
-            val mcAns = dto.multipleChoice.answerText.trim()
-            val hasMc = mcAns.isNotEmpty() && dto.multipleChoice.prompt.isNotBlank()
-            val mcChoices = if (hasMc) {
-                dto.multipleChoice.choices.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                    .let { list -> if (mcAns in list) list else (list.take(3) + mcAns).distinct() }
-            } else emptyList()
+            val rawMcAns = dto.multipleChoice.answerText.trim()
+            val (mcAns, mcChoices) = if (rawMcAns.isNotEmpty() && dto.multipleChoice.prompt.isNotBlank()) {
+                GeminiClient.resolveMultipleChoiceOptions(dto.multipleChoice.choices, rawMcAns)
+            } else "" to emptyList()
+            val hasMc = mcChoices.size >= 2 && mcAns.isNotEmpty()
             val saAns = dto.shortAnswer.answerText.trim()
             val hasSa = saAns.isNotEmpty() && dto.shortAnswer.prompt.isNotBlank()
             if (!hasMc && !hasSa) return false
 
             withContext(NonCancellable) {
                 db.withTransaction {
+                    if (dataEpoch.get() != startEpoch) return@withTransaction false
+                    val storedCard = db.cardDao().getById(card.id)
+                    if (storedCard == null ||
+                        storedCard.subjectId != card.subjectId ||
+                        storedCard.unitId != card.unitId ||
+                        storedCard.title != card.title
+                    ) {
+                        return@withTransaction false
+                    }
                     val latest = db.reviewDao().getByCard(card.id) ?: state
                     if (latest.reinforcementGenerated) return@withTransaction false
 
                     val newCardId = db.cardDao().insert(
                         LearningCardEntity(
-                            subjectId = card.subjectId,
-                            unitId = card.unitId,
-                            unitOrderIndex = card.unitOrderIndex,
+                            subjectId = storedCard.subjectId,
+                            unitId = storedCard.unitId,
+                            unitOrderIndex = storedCard.unitOrderIndex,
                             title = dto.title.trim(),
                             microSummary = dto.microSummary.trim(),
                             detailExplanation = dto.detailExplanation.trim(),
                             exampleText = dto.exampleText.trim(),
-                            ttsText = dto.ttsText.ifBlank { card.ttsText }.trim(),
+                            ttsText = dto.ttsText.ifBlank { storedCard.ttsText }.trim(),
                             isAiReinforced = true
                         )
                     )
                     db.reviewDao().upsert(
                         ReviewStateEntity(
                             cardId = newCardId,
-                            subjectId = card.subjectId,
-                            unitId = card.unitId,
-                            unitOrderIndex = card.unitOrderIndex
+                            subjectId = storedCard.subjectId,
+                            unitId = storedCard.unitId,
+                            unitOrderIndex = storedCard.unitOrderIndex
                         )
                     )
                     val reinforcementQs = buildList {
@@ -1152,7 +1207,7 @@ class LearningRepository(
                 }
             }
         } finally {
-            inFlightReinforcementCardIds.remove(card.id)
+            inFlightReinforcementEpochs.remove(card.id, startEpoch)
         }
     }
 
@@ -1173,6 +1228,7 @@ class LearningRepository(
                 val statesByCard = db.reviewDao().getByUnit(subjectId, targetUnit.id).associateBy { it.cardId }
                 val total = coreCards.size
                 val practiced = coreCards.count { isCardMasteredForUnit(statesByCard[it.id]) }
+                val attempted = coreCards.any { (statesByCard[it.id]?.totalAttempts ?: 0) > 0 }
                 val ratio = if (total > 0) practiced.toFloat() / total.toFloat() else 0f
                 return UnitReadiness(
                     unit = targetUnit,
@@ -1181,7 +1237,8 @@ class LearningRepository(
                     totalCards = total,
                     allUnitsCompleted = allDone,
                     isFocusUnitReview = isCompletedFocus,
-                    focusRoundTotalCards = if (isCompletedFocus) usableCards.size else total
+                    focusRoundTotalCards = if (isCompletedFocus) usableCards.size else total,
+                    anyCardAttempted = attempted
                 )
             }
         }
@@ -1195,7 +1252,8 @@ class LearningRepository(
                 practicedCards = if (allDone) allCards.size else 0,
                 totalCards = allCards.size,
                 allUnitsCompleted = allDone,
-                isFocusUnitReview = false
+                isFocusUnitReview = false,
+                anyCardAttempted = allDone
             )
         }
 
@@ -1207,13 +1265,15 @@ class LearningRepository(
             return UnitReadiness(activeUnit, 0f, practicedCards = 0, totalCards = 0, allUnitsCompleted = false)
         }
         val practiced = coreCards.count { isCardMasteredForUnit(statesByCard[it.id]) }
+        val attempted = coreCards.any { (statesByCard[it.id]?.totalAttempts ?: 0) > 0 }
         return UnitReadiness(
             unit = activeUnit,
             readiness = practiced.toFloat() / coreCards.size.toFloat(),
             practicedCards = practiced,
             totalCards = coreCards.size,
             allUnitsCompleted = false,
-            isFocusUnitReview = false
+            isFocusUnitReview = false,
+            anyCardAttempted = attempted
         )
     }
 
@@ -1268,7 +1328,9 @@ class LearningRepository(
                 choices = choices,
                 answerText = q.answerText,
                 acceptedAnswers = runCatching { json.decodeFromString<List<String>>(q.acceptedAnswersJson) }.getOrDefault(emptyList()),
-                explanation = q.wrongReason
+                explanation = q.wrongReason,
+                cardId = q.cardId,
+                questionId = q.id
             )
         }
     }
@@ -1389,41 +1451,55 @@ class LearningRepository(
     }
 
     /**
-     * Re-checks borderline short-answer exam misses using Gemini semantic grading before finalizing score.
-     * Returns Pair(extraCorrectCount, remainingWrongItems).
+     * Re-checks borderline short-answer exam misses in parallel using Gemini semantic grading
+     * before finalizing score, minimizing wait time on multi-question exams.
      */
     suspend fun recheckAmbiguousExamAnswers(
         subjectId: Long,
         wrongItems: List<ExamWrongItemDto>,
         ambiguousQuestionNumbers: Set<Int>
-    ): Pair<Int, List<ExamWrongItemDto>> {
-        if (ambiguousQuestionNumbers.isEmpty() || wrongItems.isEmpty()) return 0 to wrongItems
-        val subject = db.subjectDao().getById(subjectId) ?: return 0 to wrongItems
-        var extraCorrect = 0
-        val remaining = mutableListOf<ExamWrongItemDto>()
-        for (item in wrongItems) {
-            if (item.questionNumber in ambiguousQuestionNumbers && item.userAnswer.isNotBlank()) {
-                val aiGrade = runCatching {
-                    geminiClient.gradeShortAnswer(
-                        subject = subject.name,
-                        prompt = item.prompt,
-                        expectedAnswer = item.correctAnswer,
-                        userAnswer = item.userAnswer
-                    )
-                }.getOrNull()
-                if (aiGrade?.isCorrect == true) {
-                    extraCorrect++
-                    continue
-                }
-                if (aiGrade != null && aiGrade.explanation.isNotBlank()) {
-                    remaining += item.copy(explanation = aiGrade.explanation)
-                    continue
+    ): Pair<Int, List<ExamWrongItemDto>> = coroutineScope {
+        if (ambiguousQuestionNumbers.isEmpty() || wrongItems.isEmpty()) return@coroutineScope 0 to wrongItems
+        val subject = db.subjectDao().getById(subjectId) ?: return@coroutineScope 0 to wrongItems
+
+        val outcomes = wrongItems.map { item ->
+            async {
+                if (item.questionNumber in ambiguousQuestionNumbers && item.userAnswer.isNotBlank()) {
+                    val aiGrade = try {
+                        geminiClient.gradeShortAnswer(
+                            subject = subject.name,
+                            prompt = item.prompt,
+                            expectedAnswer = item.correctAnswer,
+                            userAnswer = item.userAnswer
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        null
+                    }
+                    when {
+                        aiGrade?.isCorrect == true -> null // promoted to correct!
+                        aiGrade != null && aiGrade.explanation.isNotBlank() -> item.copy(explanation = aiGrade.explanation)
+                        else -> item
+                    }
+                } else {
+                    item
                 }
             }
-            remaining += item
-        }
-        return extraCorrect to remaining
+        }.awaitAll()
+
+        val remaining = outcomes.filterNotNull()
+        val extraCorrect = wrongItems.size - remaining.size
+        extraCorrect to remaining
     }
+
+    data class CheckpointQuestionOutcome(
+        val cardId: Long,
+        val questionId: Long,
+        val questionType: String,
+        val userInput: String,
+        val isCorrect: Boolean
+    )
 
     suspend fun completeExam(
         subjectId: Long,
@@ -1431,7 +1507,9 @@ class LearningRepository(
         examType: String,
         totalQuestions: Int,
         correctCount: Int,
-        wrongItems: List<ExamWrongItemDto>
+        wrongItems: List<ExamWrongItemDto>,
+        checkpointOutcomes: List<CheckpointQuestionOutcome> = emptyList(),
+        backgroundScope: CoroutineScope? = null
     ): ExamSessionEntity = withContext(NonCancellable) {
         val settings = settingsRepository.getSettings()
         val scorePercent = if (totalQuestions > 0) (correctCount * 100) / totalQuestions else 0
@@ -1488,6 +1566,34 @@ class LearningRepository(
 
         db.withTransaction {
             db.examDao().insert(session)
+            // Reflect unit checkpoint answers into SRS review_states & attempt_logs so missed exam cards
+            // are flagged weak for review and exam questions count toward daily quest & streak!
+            if (examType == ExamType.UNIT_CHECKPOINT && checkpointOutcomes.isNotEmpty()) {
+                val cardsById = db.cardDao().getBySubject(subjectId).associateBy { it.id }
+                for (item in checkpointOutcomes) {
+                    val card = cardsById[item.cardId] ?: continue
+                    val prev = db.reviewDao().getByCard(card.id) ?: scheduler.defaultReviewState(card)
+                    val updated = scheduler.updateReviewState(
+                        current = prev,
+                        isCorrect = item.isCorrect,
+                        questionType = item.questionType,
+                        weakThreshold = settings.weakWrongThreshold
+                    )
+                    db.reviewDao().upsert(updated)
+                    db.attemptDao().insert(
+                        AttemptLogEntity(
+                            subjectId = subjectId,
+                            unitId = card.unitId,
+                            cardId = card.id,
+                            questionId = item.questionId,
+                            questionType = item.questionType,
+                            isFromPastReview = unitId != null && card.unitId != unitId,
+                            isCorrect = item.isCorrect,
+                            userInput = item.userInput
+                        )
+                    )
+                }
+            }
             if (examType == ExamType.UNIT_CHECKPOINT && passed && unitId != null) {
                 val units = db.curriculumDao().getUnits(subjectId)
                 val current = units.firstOrNull { it.id == unitId }
@@ -1502,7 +1608,13 @@ class LearningRepository(
         }
 
         if (examType == ExamType.UNIT_CHECKPOINT && passed) {
-            runCatching { ensureActiveUnitPrefetched(subjectId) }
+            if (backgroundScope != null) {
+                backgroundScope.launch {
+                    runCatching { ensureActiveUnitPrefetched(subjectId) }
+                }
+            } else {
+                runCatching { ensureActiveUnitPrefetched(subjectId) }
+            }
         }
         refreshWidget()
         session
@@ -1521,14 +1633,8 @@ class LearningRepository(
         val activeUnit = units.firstOrNull { it.status == UnitStatus.ACTIVE } ?: units.lastOrNull()
 
         val cardPool = if (allDone) {
-            val allUnlocked = cards.filter { it.unitId in unlockedUnitIds }
-            val now = System.currentTimeMillis()
-            allUnlocked.sortedWith(
-                compareByDescending<LearningCardEntity> { statesByCard[it.id]?.isWeak == true }
-                    .thenByDescending { (statesByCard[it.id]?.nextReviewAt ?: 0L) <= now }
-                    .thenBy { statesByCard[it.id]?.lastReviewedAt ?: 0L }
-                    .thenBy { it.id }
-            )
+            cards.filter { it.unitId in unlockedUnitIds }
+                .sortedWith(compareBy<LearningCardEntity> { it.unitOrderIndex }.thenBy { it.id })
         } else if (activeUnit != null) {
             cards.filter { it.unitId == activeUnit.id }.ifEmpty {
                 cards.filter { it.unitId in unlockedUnitIds }

@@ -3,6 +3,8 @@ package com.lvupme.app.ui.onboarding
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -66,12 +68,13 @@ import com.lvupme.app.ui.theme.game
 import com.lvupme.app.ui.viewmodel.LevelTestViewModel
 import com.lvupme.app.ui.viewmodel.lvUpViewModelFactory
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LevelTestScreen(
     container: AppContainer,
     proposal: OnboardingProposal,
     onBack: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onFinished: (Long) -> Unit
 ) {
     val vm: LevelTestViewModel = viewModel(
@@ -91,7 +94,8 @@ fun LevelTestScreen(
         }
     }
 
-    val inProgress = vm.questions.isNotEmpty() && vm.evaluation == null
+    val inProgress = (vm.questions.isNotEmpty() && vm.evaluation == null) ||
+        (vm.evaluation != null && vm.savedSubjectId == null)
     val handleBack: () -> Unit = {
         when {
             vm.isSaving -> Unit
@@ -154,25 +158,43 @@ fun LevelTestScreen(
                 }
 
                 vm.errorMsg != null -> {
+                    val errText = vm.errorMsg!!
+                    val isApiKeyError = errText.contains("API 키", ignoreCase = true) ||
+                        errText.contains("API key", ignoreCase = true) ||
+                        errText.contains("API_KEY", ignoreCase = true) ||
+                        errText.contains("401") ||
+                        errText.contains("403")
                     GamifiedCard(
                         containerColor = g.coralSoft,
                         borderColor = g.coral,
                         lipColor = g.coralLip
                     ) {
                         Column(Modifier.padding(16.dp)) {
-                            Text(vm.errorMsg!!, color = g.coral, fontWeight = FontWeight.Bold)
+                            Text(errText, color = g.coral, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(10.dp))
-                            TactileButton(
-                                onClick = {
-                                    if (vm.answerRecords.isNotEmpty() && vm.answerRecords.size >= vm.questions.size) {
-                                        vm.evaluateAnswers()
-                                    } else {
-                                        vm.loadTest()
-                                    }
-                                },
-                                style = TactileStyle.CORAL,
-                                height = 44.dp
-                            ) { Text("다시 시도", fontWeight = FontWeight.ExtraBold) }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isApiKeyError) {
+                                    TactileButton(
+                                        onClick = onOpenSettings,
+                                        style = TactileStyle.SKY,
+                                        height = 44.dp
+                                    ) { Text("설정에서 API 키 입력", fontWeight = FontWeight.ExtraBold) }
+                                }
+                                TactileButton(
+                                    onClick = {
+                                        if (vm.answerRecords.isNotEmpty() && vm.answerRecords.size >= vm.questions.size) {
+                                            vm.evaluateAnswers()
+                                        } else {
+                                            vm.loadTest()
+                                        }
+                                    },
+                                    style = TactileStyle.CORAL,
+                                    height = 44.dp
+                                ) { Text("다시 시도", fontWeight = FontWeight.ExtraBold) }
+                            }
                         }
                     }
                 }
@@ -262,7 +284,7 @@ fun LevelTestScreen(
 
                     GamifiedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(18.dp)) {
-                            val maxWords = AnswerGrader.maxAllowedWords(q.answerText)
+                            val maxWords = AnswerGrader.maxAllowedWords(q.answerText, q.acceptedAnswers)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -353,7 +375,7 @@ fun LevelTestScreen(
                         }
                     } else {
                         val words = AnswerGrader.countWords(vm.shortInput)
-                        val maxWords = AnswerGrader.maxAllowedWords(q.answerText)
+                        val maxWords = AnswerGrader.maxAllowedWords(q.answerText, q.acceptedAnswers)
                         GamifiedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
                                 OutlinedTextField(
@@ -373,6 +395,7 @@ fun LevelTestScreen(
                                     keyboardActions = KeyboardActions(
                                         onDone = {
                                             if (vm.shortInput.isNotBlank() && words <= maxWords) {
+                                                container.ttsHelper.stop()
                                                 vm.submitAnswer(q, vm.shortInput)
                                             }
                                         }
@@ -380,7 +403,10 @@ fun LevelTestScreen(
                                 )
                                 Spacer(Modifier.height(10.dp))
                                 TactileButton(
-                                    onClick = { vm.submitAnswer(q, vm.shortInput) },
+                                    onClick = {
+                                        container.ttsHelper.stop()
+                                        vm.submitAnswer(q, vm.shortInput)
+                                    },
                                     enabled = vm.shortInput.isNotBlank() && words <= maxWords,
                                     style = TactileStyle.EMERALD,
                                     modifier = Modifier.fillMaxWidth()
@@ -408,10 +434,24 @@ fun LevelTestScreen(
     }
 
     if (showExitDialog) {
+        val hasEvaluationUnsaved = vm.evaluation != null && vm.savedSubjectId == null
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
-            title = { Text("수준 테스트를 중단할까요?", fontWeight = FontWeight.ExtraBold) },
-            text = { Text("지금 나가면 진행 중인 수준 진단 답안이 사라집니다.") },
+            title = {
+                Text(
+                    if (hasEvaluationUnsaved) "생성된 커리큘럼을 저장하지 않고 나갈까요?" else "수준 테스트를 중단할까요?",
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Text(
+                    if (hasEvaluationUnsaved) {
+                        "아직 커리큘럼이 저장되지 않았습니다. 지금 나가면 진단 결과와 맞춤 커리큘럼이 사라집니다."
+                    } else {
+                        "지금 나가면 진행 중인 수준 진단 답안이 사라집니다."
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
