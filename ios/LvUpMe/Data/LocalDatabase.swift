@@ -91,6 +91,7 @@ public actor LocalDatabase {
         state
     }
 
+    @discardableResult
     public func mutate<T: Sendable>(_ block: @Sendable (inout PersistedStoreState) throws -> T) rethrows -> T {
         let result = try block(&state)
         state.settings = state.settings.sanitized()

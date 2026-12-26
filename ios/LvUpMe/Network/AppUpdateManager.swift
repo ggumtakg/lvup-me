@@ -45,8 +45,8 @@ private final class TrustedGithubRedirectDelegate: NSObject, URLSessionTaskDeleg
 /// official `.ipa` / GitHub Release pages in Safari for sideload update installation.
 @MainActor
 public final class AppUpdateManager: ObservableObject {
-    public static let latestReleaseApiUrl = "https://api.github.com/repos/ggumtakg/lvup-me/releases/latest"
-    public static let releasesWebFallbackUrl = "https://github.com/ggumtakg/lvup-me/releases/latest"
+    nonisolated public static let latestReleaseApiUrl = "https://api.github.com/repos/ggumtakg/lvup-me/releases/latest"
+    nonisolated public static let releasesWebFallbackUrl = "https://github.com/ggumtakg/lvup-me/releases/latest"
 
     @Published public private(set) var uiState: UpdateUiState = .idle
     @Published public var showStartupDialog: Bool = false

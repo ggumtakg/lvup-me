@@ -41,7 +41,7 @@ struct LvUpWidgetProvider: TimelineProvider {
         let now = Date()
         var entries: [LvUpWidgetEntry] = []
 
-        if var rotatingSnap = snap, rotatingSnap.cards.count > 1 {
+        if let rotatingSnap = snap, rotatingSnap.cards.count > 1 {
             // Rotate automatically every 30 minutes on Home & Lock Screen in addition to manual button taps
             for step in 0..<6 {
                 let entryDate = Calendar.current.date(byAdding: .minute, value: step * 30, to: now) ?? now

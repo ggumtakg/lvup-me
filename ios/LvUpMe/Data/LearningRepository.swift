@@ -485,6 +485,7 @@ public final class LearningRepository: ObservableObject {
         guard !rawClean.isEmpty else {
             throw GeminiApiException("적용할 새 단원이 없습니다. AI와 대화를 통해 재구성할 단원을 먼저 생성해 주세요.")
         }
+        let rawCleanSnap = rawClean
 
         dataEpoch &+= 1
         let result: CurriculumRevisionApplyResult = try await database.mutate { s in
@@ -496,9 +497,9 @@ public final class LearningRepository: ObservableObject {
             let removedUnitIds = Set(currentUnits.filter { $0.status != UnitStatus.completed }.map(\.id))
             let completedTitles = Set(completedUnits.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
 
-            var deduplicated = rawClean.filter { !completedTitles.contains($0.title.lowercased()) }
+            var deduplicated = rawCleanSnap.filter { !completedTitles.contains($0.title.lowercased()) }
             if deduplicated.isEmpty {
-                deduplicated = rawClean.map {
+                deduplicated = rawCleanSnap.map {
                     CurriculumUnitDraftDto(orderIndex: $0.orderIndex, title: "\($0.title) (심화)", description: $0.description)
                 }
             }
@@ -652,6 +653,7 @@ public final class LearningRepository: ObservableObject {
         guard !cleanUnits.isEmpty else {
             throw GeminiApiException("AI가 기존 단원과 중복되지 않는 새 단원을 생성하지 못했습니다. 다시 시도해 주세요.")
         }
+        let cleanUnitsSnap = cleanUnits
 
         let nextLevelRaw = dto.nextLevel.trimmingCharacters(in: .whitespacesAndNewlines)
         let (prevLevel, finalNextLevel, addedUnits): (String, String, [CurriculumUnitEntity]) = try await database.mutate { s in
@@ -667,7 +669,7 @@ public final class LearningRepository: ObservableObject {
             let startOrder = (curUnits.map(\.orderIndex).max() ?? 0) + 1
 
             var inserted: [CurriculumUnitEntity] = []
-            for (idx, draft) in cleanUnits.enumerated() {
+            for (idx, draft) in cleanUnitsSnap.enumerated() {
                 let uid = s.nextUnitId
                 s.nextUnitId += 1
                 let entity = CurriculumUnitEntity(
@@ -1302,7 +1304,7 @@ public final class LearningRepository: ObservableObject {
                         prompt: saPrompt,
                         choicesJson: "[]",
                         answerText: saAns,
-                        acceptedAnswersJson: encodeStringArray(accepted),
+                        acceptedAnswersJson: Self.encodeStringArray(accepted),
                         wrongReason: dto.shortAnswer.wrongReason.trimmingCharacters(in: .whitespacesAndNewlines),
                         isAiReinforced: true
                     )
@@ -1693,6 +1695,7 @@ public final class LearningRepository: ObservableObject {
                 : "합격 기준(\(currentSettings.checkpointPassPercent)%)에 조금 못 미쳤습니다. 틀린 문제를 확인하고 복습한 뒤 재응시해 주세요."
         }
 
+        let finalAiFeedback = aiFeedback
         let encodedWrong = (try? JSONEncoder().encode(wrongItems)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
 
         let savedSession: ExamSessionEntity = await database.mutate { s in
@@ -1707,7 +1710,7 @@ public final class LearningRepository: ObservableObject {
                 correctCount: correctCount,
                 scorePercent: scorePercent,
                 passed: passed,
-                aiFeedback: aiFeedback,
+                aiFeedback: finalAiFeedback,
                 wrongItemsJson: encodedWrong
             )
             s.exams.append(session)
