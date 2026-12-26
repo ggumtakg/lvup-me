@@ -45,7 +45,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable {
         case .ttsAndSound: return "음성(TTS) & 효과음"
         case .theme: return "화면 테마"
         case .backupRestore: return "데이터 백업 & 복원 (Android 호환)"
-        case .versionAndGuide: return "버전 정보 & iOS 활용 가이드"
+        case .versionAndGuide: return "버전 정보 & 무료 사이드로딩 가이드"
         }
     }
 
@@ -740,7 +740,7 @@ public struct SettingsCategoryDetailView: View {
                     contentColor: g.sky,
                     systemImage: "arrow.left.arrow.right.circle.fill"
                 )
-                Text("Android 앱에서 내보낸 lvupme_backup.json 파일을 그대로 iPhone에서 불러오거나, iPhone 학습 기록을 Android로 옮길 수 있습니다. 보안상 API 키는 백업 파일에 포함되지 않습니다.")
+                Text("Android 앱에서 내보낸 lvupme_backup.json 파일을 그대로 iPhone에서 불러오거나, iPhone 학습 기록을 Android로 옮길 수 있습니다.\n\n🛡️ 7일 무료 사이드로딩 안전 보호: 학습 진행 시마다 iPhone '파일(Files) 앱 → 나의 iPhone → LvUp Me → lvupme_auto_backup.json'에 최신 백업이 자동 미러링되어 서명 만료 시에도 데이터가 안전합니다.")
                     .font(.system(size: 13.5))
                     .foregroundStyle(g.textSecondary)
 
@@ -832,6 +832,12 @@ public struct SettingsCategoryDetailView: View {
                     }
 
                     TactileButton(style: .neutral, height: 42, action: {
+                        repo.updateManager.openActionsBuildsInBrowser()
+                    }) {
+                        Text("GitHub Actions 자동 빌드 IPA 목록 열기")
+                    }
+
+                    TactileButton(style: .neutral, height: 42, action: {
                         repo.updateManager.openReleasePageInBrowser()
                     }) {
                         Text("GitHub 공식 릴리즈 페이지 열기")
@@ -843,12 +849,12 @@ public struct SettingsCategoryDetailView: View {
             GamifiedCard(borderColor: g.violet) {
                 VStack(alignment: .leading, spacing: 8) {
                     GamePillBadge(
-                        text: "iOS 잠금화면 & Sideload 활용 팁",
+                        text: "무료 Apple ID 사이드로딩 & 잠금화면 팁",
                         containerColor: g.violetSoft,
                         contentColor: g.violet,
                         systemImage: "sparkles"
                     )
-                    Text("1. 잠금화면 위젯: 잠금화면을 길게 눌러 '사용자화 → 잠금화면 → 위젯 추가'에서 LvUp Me 위젯을 추가하면 화면을 켤 때마다 학습 카드가 표시됩니다.\n2. 단축어(Shortcuts) 자동화: iOS 기본 '단축어' 앱 > 자동화 > 특정 앱 열기 또는 충전기 연결 시 'LvUp Me 열기'를 지정하면 Android 잠금화면 오버레이처럼 자연스러운 자동 학습 루틴을 만들 수 있습니다.\n3. 무료 Apple ID 7일 서명 갱신: SideStore 또는 Sideloadly Wi-Fi 자동 갱신을 켜 두면 데이터 손실 없이 자동 연장됩니다.")
+                    Text("1. 무료 계정 7일 서명 연장: 유료 개발자 계정 없이 무료 Apple ID로 설치한 경우 7일마다 서명을 갱신합니다. 이때 기존 앱을 절대 삭제하지 말고 Sideloadly / SideStore로 덮어쓰기 재설치하면 모든 학습 데이터가 그대로 유지됩니다.\n2. 자동 백업 이중 안전망: iPhone '파일' 앱 > 나의 iPhone > LvUp Me 폴더 안에 lvupme_auto_backup.json이 자동 저장되어 언제든 복원할 수 있습니다.\n3. 잠금화면 & 단축어 루틴: 카드 알림을 켜거나 iOS 기본 '단축어' 앱 > 자동화(충전기 연결 또는 특정 앱 실행 시 'LvUp Me 열기')를 설정하면 틈새 학습 효율이 극대화됩니다.")
                         .font(.system(size: 13))
                         .foregroundStyle(g.textSecondary)
                 }

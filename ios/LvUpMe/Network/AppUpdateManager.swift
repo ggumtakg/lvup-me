@@ -47,6 +47,7 @@ private final class TrustedGithubRedirectDelegate: NSObject, URLSessionTaskDeleg
 public final class AppUpdateManager: ObservableObject {
     nonisolated public static let latestReleaseApiUrl = "https://api.github.com/repos/ggumtakg/lvup-me/releases/latest"
     nonisolated public static let releasesWebFallbackUrl = "https://github.com/ggumtakg/lvup-me/releases/latest"
+    nonisolated public static let iosActionsBuildsUrl = "https://github.com/ggumtakg/lvup-me/actions/workflows/ios-build.yml"
 
     @Published public private(set) var uiState: UpdateUiState = .idle
     @Published public var showStartupDialog: Bool = false
@@ -138,9 +139,60 @@ public final class AppUpdateManager: ObservableObject {
         }
     }
 
+    public var canOpenSideStore: Bool {
+        #if canImport(UIKit)
+        guard let u = URL(string: "sidestore://") else { return false }
+        return UIApplication.shared.canOpenURL(u)
+        #else
+        return false
+        #endif
+    }
+
+    public var canOpenAltStore: Bool {
+        #if canImport(UIKit)
+        guard let u = URL(string: "altstore://") else { return false }
+        return UIApplication.shared.canOpenURL(u)
+        #else
+        return false
+        #endif
+    }
+
+    public func openInSideStore(_ info: ReleaseUpdateInfo) {
+        guard !info.ipaDownloadUrl.isEmpty,
+              Self.isTrustedGithubDownloadUrl(info.ipaDownloadUrl),
+              let encoded = info.ipaDownloadUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "sidestore://install?url=\(encoded)") else {
+            openDownloadInBrowser(info)
+            return
+        }
+        #if canImport(UIKit)
+        UIApplication.shared.open(url)
+        #endif
+    }
+
+    public func openInAltStore(_ info: ReleaseUpdateInfo) {
+        guard !info.ipaDownloadUrl.isEmpty,
+              Self.isTrustedGithubDownloadUrl(info.ipaDownloadUrl),
+              let encoded = info.ipaDownloadUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "altstore://install?url=\(encoded)") else {
+            openDownloadInBrowser(info)
+            return
+        }
+        #if canImport(UIKit)
+        UIApplication.shared.open(url)
+        #endif
+    }
+
     public func openDownloadInBrowser(_ info: ReleaseUpdateInfo) {
         let targetStr = Self.resolveSafeBrowserDownloadUrl(info)
         guard let url = URL(string: targetStr) else { return }
+        #if canImport(UIKit)
+        UIApplication.shared.open(url)
+        #endif
+    }
+
+    public func openActionsBuildsInBrowser() {
+        guard let url = URL(string: Self.iosActionsBuildsUrl) else { return }
         #if canImport(UIKit)
         UIApplication.shared.open(url)
         #endif
@@ -196,11 +248,15 @@ public final class AppUpdateManager: ObservableObject {
             }
 
             let assets = release.assets ?? []
-            let ipaAsset = assets.first(where: { a in
+            let validIpas = assets.filter { a in
                 let n = (a.name ?? "").lowercased()
                 let u = a.browser_download_url ?? ""
                 return n.hasSuffix(".ipa") && Self.isTrustedGithubDownloadUrl(u)
-            })
+            }
+            // Prefer the 1-slot FreeSideload IPA for Free Apple ID users
+            let ipaAsset = validIpas.first(where: { ($0.name ?? "").lowercased().contains("freesideload") })
+                ?? validIpas.first(where: { ($0.name ?? "").lowercased().contains("1slot") })
+                ?? validIpas.first
             let rawHtml = (release.html_url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let safeHtml = Self.isTrustedGithubWebUrl(rawHtml) ? rawHtml : Self.releasesWebFallbackUrl
 

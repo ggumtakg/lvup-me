@@ -63,24 +63,38 @@ public struct WidgetSnapshotPayload: Codable, Equatable, Sendable {
 }
 
 /// Bridges widget card snapshots between the main LvUpMe app and LvUpMeWidget extension.
-/// Gracefully falls back to `UserDefaults.standard` when App Group entitlements are unavailable
-/// (e.g. unsigned / free Apple ID sideloading via Sideloadly or SideStore).
+/// Supports dynamic Bundle-ID-suffixed App Groups created by Free Apple ID tools (SideStore / AltStore)
+/// and gracefully falls back to `UserDefaults.standard` when no App Group is provisioned (Sideloadly 1-slot).
 public enum SharedWidgetBridge {
-    public static let appGroupIdentifier = "group.com.lvupme.ios"
+    public static let defaultAppGroupIdentifier = "group.com.lvupme.ios"
     private static let snapshotKey = "lvupme.widget.snapshot.v1"
 
-    private static var sharedDefaults: UserDefaults {
-        if let groupDefaults = UserDefaults(suiteName: appGroupIdentifier) {
-            return groupDefaults
+    private static var candidateSuiteNames: [String] {
+        var names: [String] = []
+        if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
+            let hostId = bundleId.replacingOccurrences(of: ".widget", with: "")
+            let dynamicGroup = "group.\(hostId)"
+            if !names.contains(dynamicGroup) {
+                names.append(dynamicGroup)
+            }
+            let exactGroup = "group.\(bundleId)"
+            if !names.contains(exactGroup) {
+                names.append(exactGroup)
+            }
         }
-        return .standard
+        if !names.contains(defaultAppGroupIdentifier) {
+            names.append(defaultAppGroupIdentifier)
+        }
+        return names
     }
 
     public static func loadSnapshot() -> WidgetSnapshotPayload? {
-        if let groupDefaults = UserDefaults(suiteName: appGroupIdentifier),
-           let data = groupDefaults.data(forKey: snapshotKey),
-           let decoded = try? JSONDecoder().decode(WidgetSnapshotPayload.self, from: data) {
-            return decoded
+        for suite in candidateSuiteNames {
+            if let groupDefaults = UserDefaults(suiteName: suite),
+               let data = groupDefaults.data(forKey: snapshotKey),
+               let decoded = try? JSONDecoder().decode(WidgetSnapshotPayload.self, from: data) {
+                return decoded
+            }
         }
         if let fallbackData = UserDefaults.standard.data(forKey: snapshotKey),
            let decoded = try? JSONDecoder().decode(WidgetSnapshotPayload.self, from: fallbackData) {
@@ -91,10 +105,14 @@ public enum SharedWidgetBridge {
 
     public static func saveSnapshot(_ payload: WidgetSnapshotPayload?) {
         if let payload, let encoded = try? JSONEncoder().encode(payload) {
-            sharedDefaults.set(encoded, forKey: snapshotKey)
+            for suite in candidateSuiteNames {
+                UserDefaults(suiteName: suite)?.set(encoded, forKey: snapshotKey)
+            }
             UserDefaults.standard.set(encoded, forKey: snapshotKey)
         } else {
-            sharedDefaults.removeObject(forKey: snapshotKey)
+            for suite in candidateSuiteNames {
+                UserDefaults(suiteName: suite)?.removeObject(forKey: snapshotKey)
+            }
             UserDefaults.standard.removeObject(forKey: snapshotKey)
         }
         reloadTimelines()

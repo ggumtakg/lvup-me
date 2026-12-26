@@ -189,9 +189,13 @@ final class LvUpMeParityTests: XCTestCase {
 
     func testAndroidBackupJsonImportAndExportRoundTrip() async throws {
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("test_store_\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let tempAutoBackupURL = FileManager.default.temporaryDirectory.appendingPathComponent("test_autobackup_\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: tempURL)
+            try? FileManager.default.removeItem(at: tempAutoBackupURL)
+        }
 
-        let db = LocalDatabase(fileURL: tempURL)
+        let db = LocalDatabase(fileURL: tempURL, autoBackupURL: tempAutoBackupURL)
         let androidBackupJson = #"""
         {
           "version": 1,
@@ -292,6 +296,11 @@ final class LvUpMeParityTests: XCTestCase {
         XCTAssertEqual(redecoded.version, 1)
         XCTAssertEqual(redecoded.subjects.first?.id, 7)
         XCTAssertEqual(redecoded.viewedTheoryUnitIds, [11])
+
+        // Verify Free Sideload automatic Files-app mirror backup was written atomically
+        let autoBackupData = try Data(contentsOf: tempAutoBackupURL)
+        let autoPayload = try JSONDecoder().decode(BackupPayload.self, from: autoBackupData)
+        XCTAssertEqual(autoPayload.subjects.first?.name, "비즈니스 영어")
     }
 
     func testSemanticVersionComparison() {

@@ -54,14 +54,28 @@ public struct PersistedStoreState: Codable, Sendable {
     }
 }
 
-/// Thread-safe local persistence actor with atomic file writes and 100% Android v1.7.3
+/// Thread-safe local persistence actor with atomic file writes, automatic Files-app mirror backup
+/// (`Documents/lvupme_auto_backup.json` for 7-day free sideload safety), and 100% Android v1.7.3
 /// `BackupPayload` JSON export/import compatibility.
 public actor LocalDatabase {
     private let fileURL: URL?
+    private let autoBackupURL: URL?
     private var state: PersistedStoreState
 
-    public init(fileURL: URL? = LocalDatabase.defaultStoreURL()) {
+    public init(
+        fileURL: URL? = LocalDatabase.defaultStoreURL(),
+        autoBackupURL: URL? = nil,
+        enableDefaultAutoBackup: Bool = true
+    ) {
         self.fileURL = fileURL
+        if let autoBackupURL {
+            self.autoBackupURL = autoBackupURL
+        } else if enableDefaultAutoBackup && fileURL == LocalDatabase.defaultStoreURL() {
+            self.autoBackupURL = LocalDatabase.defaultAutoBackupURL()
+        } else {
+            self.autoBackupURL = nil
+        }
+
         if let fileURL,
            let data = try? Data(contentsOf: fileURL),
            var loaded = try? JSONDecoder().decode(PersistedStoreState.self, from: data) {
@@ -81,10 +95,38 @@ public actor LocalDatabase {
         return dir.appendingPathComponent("lvupme_store.json")
     }
 
+    /// Visible in iPhone Files app ("나의 iPhone > LvUp Me > lvupme_auto_backup.json") and iTunes File Sharing
+    /// so Free Apple ID sideloaders never lose study progress even if a 7-day certificate expires.
+    public static func defaultAutoBackupURL() -> URL? {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        return docs.appendingPathComponent("lvupme_auto_backup.json")
+    }
+
     private func persist() {
-        guard let fileURL else { return }
-        guard let data = try? JSONEncoder().encode(state) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        if let fileURL, let data = try? JSONEncoder().encode(state) {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+        if let autoBackupURL, !state.subjects.isEmpty {
+            let payload = BackupPayload(
+                version: BackupPayload.supportedVersion,
+                exportedAt: currentEpochMillis(),
+                settings: state.settings.sanitized(),
+                subjects: state.subjects,
+                units: state.units,
+                cards: state.cards,
+                questions: state.questions,
+                reviewStates: state.reviewStates,
+                attempts: state.attempts,
+                exams: state.exams,
+                viewedTheoryUnitIds: Array(state.viewedTheoryUnitIds).sorted()
+            )
+            if let backupData = try? JSONEncoder().encode(payload) {
+                try? backupData.write(to: autoBackupURL, options: .atomic)
+            }
+        }
     }
 
     public func snapshot() -> PersistedStoreState {

@@ -18,6 +18,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ios:
     name: Build & Test LvUp Me iOS (macOS)
@@ -86,31 +90,42 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             COMPILER_INDEX_STORE_ENABLE=NO
 
-      - name: Package Unsigned IPAs (Full Widget Edition + 1-Slot Sideload Edition)
+      - name: Package Unsigned IPAs for Free Apple ID Sideloading
         run: |
           APP_PATH="ios/build/DerivedData/Build/Products/Release-iphoneos/LvUpMe.app"
           test -d "$APP_PATH"
           OUT_DIR="ios/build/ipa"
-          mkdir -p "$OUT_DIR/full/Payload" "$OUT_DIR/lite/Payload"
+          mkdir -p "$OUT_DIR/free/Payload" "$OUT_DIR/widget/Payload"
 
-          # 1) Full IPA (App + Home & Lock Screen WidgetKit Extension)
-          cp -R "$APP_PATH" "$OUT_DIR/full/Payload/LvUpMe.app"
-          (cd "$OUT_DIR/full" && zip -qry "$GITHUB_WORKSPACE/LvUpMe-iOS-unsigned.ipa" Payload)
+          # 1) Recommended Default for Free Apple ID Sideloading (1 App ID slot, zero extension signing friction)
+          cp -R "$APP_PATH" "$OUT_DIR/free/Payload/LvUpMe.app"
+          rm -rf "$OUT_DIR/free/Payload/LvUpMe.app/PlugIns"
+          (cd "$OUT_DIR/free" && zip -qry "$GITHUB_WORKSPACE/LvUpMe-iOS-FreeSideload.ipa" Payload)
 
-          # 2) 1-Slot Free Apple ID Sideload IPA (App only, uses 1 of 3 free Apple ID slots)
-          cp -R "$APP_PATH" "$OUT_DIR/lite/Payload/LvUpMe.app"
-          rm -rf "$OUT_DIR/lite/Payload/LvUpMe.app/PlugIns"
-          (cd "$OUT_DIR/lite" && zip -qry "$GITHUB_WORKSPACE/LvUpMe-iOS-sideload-1slot.ipa" Payload)
+          # 2) Optional Widget-Included IPA (App + Home/Lock Screen WidgetKit extension, uses 2 App IDs)
+          cp -R "$APP_PATH" "$OUT_DIR/widget/Payload/LvUpMe.app"
+          (cd "$OUT_DIR/widget" && zip -qry "$GITHUB_WORKSPACE/LvUpMe-iOS-WithWidget.ipa" Payload)
 
           ls -lh "$GITHUB_WORKSPACE"/LvUpMe-iOS-*.ipa
+
+          {
+            echo "## 📱 LvUp Me iOS 무료 사이드로딩 IPA 빌드 완료"
+            echo ""
+            echo "유료 Apple 개발자 계정 없이 **무료 Apple ID**로 Sideloadly / SideStore / AltStore에서 바로 서명·설치할 수 있는 무서명 IPA입니다."
+            echo ""
+            echo "| 파일명 | App ID 소모 | 설명 |"
+            echo "| --- | --- | --- |"
+            echo "| **\`LvUpMe-iOS-FreeSideload.ipa\` (권장)** | **1개** | 무료 Apple ID 사이드로딩 표준판 (확장 프로비저닝 충돌 없음, 파일 앱 자동 백업 지원) |"
+            echo "| \`LvUpMe-iOS-WithWidget.ipa\` | 2개 | 홈·잠금화면 \`WidgetKit\` 위젯 포함판 (주간 무료 App ID 여유가 있는 SideStore/AltStore 사용자용) |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Unsigned IPA Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: LvUpMe-iOS-IPA
+          name: LvUpMe-iOS-FreeSideload-IPA
           path: |
-            LvUpMe-iOS-unsigned.ipa
-            LvUpMe-iOS-sideload-1slot.ipa
+            LvUpMe-iOS-FreeSideload.ipa
+            LvUpMe-iOS-WithWidget.ipa
           retention-days: 90
 
       - name: Attach IPAs to GitHub Release (on v* tag)
@@ -121,7 +136,7 @@ jobs:
           TAG_NAME="${GITHUB_REF#refs/tags/}"
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" \
-              LvUpMe-iOS-unsigned.ipa \
-              LvUpMe-iOS-sideload-1slot.ipa \
+              LvUpMe-iOS-FreeSideload.ipa \
+              LvUpMe-iOS-WithWidget.ipa \
               --clobber
           fi

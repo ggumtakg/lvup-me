@@ -651,11 +651,29 @@ public struct UpdateAvailableSheet: View {
                                         .foregroundStyle(g.textSecondary)
                                 }
 
+                                if !info.ipaDownloadUrl.isEmpty && repo.updateManager.canOpenSideStore {
+                                    TactileButton(style: .violet, action: {
+                                        repo.updateManager.openInSideStore(info)
+                                        onDismiss()
+                                    }) {
+                                        Text("⚡ SideStore로 바로 업데이트")
+                                    }
+                                    .padding(.top, 4)
+                                } else if !info.ipaDownloadUrl.isEmpty && repo.updateManager.canOpenAltStore {
+                                    TactileButton(style: .violet, action: {
+                                        repo.updateManager.openInAltStore(info)
+                                        onDismiss()
+                                    }) {
+                                        Text("⚡ AltStore로 바로 업데이트")
+                                    }
+                                    .padding(.top, 4)
+                                }
+
                                 TactileButton(style: .emerald, action: {
                                     repo.updateManager.openDownloadInBrowser(info)
                                     onDismiss()
                                 }) {
-                                    Text(info.ipaDownloadUrl.isEmpty ? "Safari에서 GitHub 릴리즈 열기" : "Safari에서 최신 IPA 다운로드")
+                                    Text(info.ipaDownloadUrl.isEmpty ? "Safari에서 GitHub 릴리즈 열기" : "Safari에서 무료 사이드로딩 IPA 다운로드")
                                 }
                                 .padding(.top, 6)
 
