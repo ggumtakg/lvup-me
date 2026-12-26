@@ -21,3 +21,12 @@ keystore.properties
 *.apk
 *.aab
 release/
+
+# iOS generated Xcode project & build outputs
+ios/*.xcodeproj
+ios/*.xcworkspace
+ios/*/Info.plist
+ios/build/
+ios/DerivedData/
+*.ipa
+xcuserdata/

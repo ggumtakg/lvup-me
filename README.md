@@ -1,7 +1,9 @@
 # LvUp Me
 
-AI 맞춤형 커리큘럼과 저용량·고반복 마이크로 학습을 결합한 **개인용 Android 학습 앱**입니다.  
+AI 맞춤형 커리큘럼과 저용량·고반복 마이크로 학습을 결합한 **개인용 Android & iOS 모바일 학습 앱**입니다.  
 Gemini API를 활용해 원하는 과목의 레벨 테스트·커리큘럼·퀴즈를 생성하고, 홈 위젯과 잠금화면 카드까지 연동해 일상 속 짧은 틈새 시간에 반복 학습할 수 있도록 설계했습니다.
+
+> **📱 iOS 버전 지원 (`ios/`)**: 순수 `Swift + SwiftUI + WidgetKit`으로 구현된 iOS 버전과 GitHub Actions 무료 `macos-15` 자동 IPA 빌드 파이프라인이 포함되어 있습니다. Mac 없이 Windows에서 iPhone에 무료 설치하는 방법과 Android ↔ iOS 백업 이동 안내는 **[ios/README.md](ios/README.md)**를 참고하세요.
 
 ---
 
@@ -56,14 +58,14 @@ Gemini API를 활용해 원하는 과목의 레벨 테스트·커리큘럼·퀴�
 
 ## 기술 스택
 
-| 영역 | 기술 |
-| --- | --- |
-| Language & UI | Kotlin, Jetpack Compose, Material 3 (Custom Gamified Components) |
-| Database & Storage | Room (SQLite), DataStore Preferences, Android Keystore (`AES/GCM/NoPadding`) |
-| Background & Widget | WorkManager, Jetpack Glance (`AppWidget`), Foreground Service, BroadcastReceiver |
-| AI & Network | Gemini REST API (`v1beta`), GitHub Releases API, OkHttp, Kotlinx Serialization |
-| Audio & Speech | Android `SoundPool` (10종 커스텀 WAV 효과음), Android `TextToSpeech` |
-| Minimum / Target SDK | `minSdk 26` (Android 8.0) / `compileSdk 35` / `targetSdk 35` (Android 15) |
+| 영역 | Android (`app/`) | iOS (`ios/`) |
+| --- | --- | --- |
+| Language & UI | Kotlin, Jetpack Compose, Material 3 | Swift 5.10, SwiftUI (iOS 17+) |
+| Database & Storage | Room (SQLite), DataStore, Android Keystore | Atomic JSON Store, iOS Keychain (`Security`) |
+| Background & Widget | WorkManager, Jetpack Glance, Foreground Service | `WidgetKit` (홈 & 잠금화면 위젯), `AppIntents`, `UserNotifications` |
+| AI & Network | Gemini REST API (`v1beta`), GitHub Releases API, OkHttp | Gemini REST API (`v1beta`), GitHub Releases API, `URLSession` |
+| Audio & Speech | Android `SoundPool` (10종 WAV), `TextToSpeech` | `AVAudioPlayer` (10종 WAV), `AVSpeechSynthesizer` |
+| Build & CI | Gradle (`minSdk 26` / `targetSdk 35`) | XcodeGen (`project.yml`) + GitHub Actions `macos-15` 무서명 `.ipa` |
 
 ---
 
